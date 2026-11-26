@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Maze Chase</title>
+  <style>
+    body { background: #222; color: #eee; font-family: sans-serif;
+           display: flex; flex-direction: column; align-items: center; padding-top: 40px; }
+    canvas { background: #fff; }
+    .hidden { display: none !important; }   /* must beat #id rules like #lobby { display: flex } */
+    #lobby { display: flex; flex-direction: column; gap: 12px; width: 260px; }
+    #lobby input, #lobby button { font-size: 16px; padding: 8px; }
+    #lobby .row { display: flex; gap: 8px; }
+    #lobby .row input { flex: 1; min-width: 0; text-transform: uppercase; }
+    #lobbyError { color: #f77; min-height: 1.2em; }
+    #roomBar { margin-bottom: 12px; }
+    .roomCode { font-weight: bold; letter-spacing: 3px; color: #fd5; }
+
+    /* Waiting room: two team columns + start button */
+    #waiting { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+    #teams { display: flex; gap: 24px; }
+    .team { width: 180px; min-height: 160px; padding: 12px; border-radius: 8px; background: #333; }
+    .team h2 { margin: 0 0 8px; font-size: 18px; }
+    .team ul { list-style: none; padding: 0; margin: 0 0 12px; }
+    .team li { padding: 4px 0; }
+    .team button { width: 100%; font-size: 15px; padding: 8px; }
+    #catcherTeam h2 { color: #f66; }
+    #runnerTeam h2 { color: #6af; }
+    .me { font-weight: bold; }
+    #startBtn { font-size: 18px; padding: 10px 28px; }
+    #waitingNote { color: #aaa; min-height: 1.2em; }
+
+    /* Game area: 3D view, with the minimap and a message banner on top of it */
+    #gameArea { position: relative; }
+    #view3d canvas { display: block; background: #000; }
+    #game { position: absolute; top: 10px; left: 10px;            /* the minimap */
+            background: rgba(255, 255, 255, 0.85); border: 2px solid #000; }
+    #banner { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+              font-size: 40px; font-weight: bold; color: #fff; background: rgba(0, 0, 0, 0.6);
+              text-align: center; }
+    #frozenNote { color: #8df; font-weight: bold; }
+    #powerNote b { padding: 1px 6px; border-radius: 4px; color: #111; }
+    #lookHint { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
+                padding: 6px 14px; border-radius: 6px; background: rgba(0, 0, 0, 0.6);
+                pointer-events: none; }   /* clicks go through to the 3D view */
+  </style>
+</head>
+<body>
+  <!-- Lobby: shown first -->
+  <div id="lobby">
+    <h1>Maze Chase</h1>
+    <input id="nameInput" placeholder="Your name" maxlength="12">
+    <button id="createBtn">Create room</button>
+    <div class="row">
+      <input id="codeInput" placeholder="CODE" maxlength="4">
+      <button id="joinBtn">Join</button>
+    </div>
+    <div id="lobbyError"></div>
+  </div>
+
+  <!-- Waiting room: shown after joining, until the host starts the round -->
+  <div id="waiting" class="hidden">
+    <div>Room code: <span class="roomCode" id="waitingCode"></span> (share it with friends)</div>
+    <div id="teams">
+      <div class="team" id="catcherTeam">
+        <h2>Catchers</h2>
+        <ul id="catcherList"></ul>
+        <button id="beCatcherBtn">Be a catcher</button>
+      </div>
+      <div class="team" id="runnerTeam">
+        <h2>Runners</h2>
+        <ul id="runnerList"></ul>
+        <button id="beRunnerBtn">Be a runner</button>
+      </div>
+    </div>
+    <button id="startBtn" class="hidden">Start round</button>
+    <div id="waitingNote"></div>
+  </div>
+
+  <!-- Game: shown while a round is being played -->
+  <div id="roomBar" class="hidden">
+    Room <span class="roomCode" id="roomCode"></span> · You are a <b id="myRole"></b>
+    <span id="frozenNote" class="hidden"> · ❄ FROZEN: wait for a teammate to touch you!</span>
+    · <span id="powerNote">Power: none</span>
+  </div>
+  <div id="gameArea" class="hidden">
+    <div id="view3d"></div>                <!-- Three.js puts its 3D canvas in here -->
+    <canvas id="game"></canvas>            <!-- minimap -->
+    <div id="lookHint" class="hidden">🖱 Click to look around (Esc to release)</div>
+    <div id="banner" class="hidden"></div>
+  </div>
+
+  <!-- Import map: when the code says import "three", load it from our server -->
+  <script type="importmap">
+    { "imports": { "three": "/three/build/three.module.js" } }
+  </script>
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module">
+    import * as THREE from "three";
+
+    const CELL = 10;     // minimap: pixels per cell
+
+    // The maze now comes from the SERVER (see maze.js), so every
+    // player gets the same one. Until it arrives, these are empty.
+    let grid = null;
+    let ROWS = 0;
+    let COLS = 0;
+
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    // ---- 1. Drawing ----
+    function drawLine(x1, y1, x2, y2) {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+
+    function drawMaze() {
+      ctx.strokeStyle = "#000";
+      ctx.lineWidth = 2;
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          const cell = grid[r][c];
+          const x = c * CELL;
+          const y = r * CELL;
+          if (cell.top)    drawLine(x,        y,        x + CELL, y);
+          if (cell.right)  drawLine(x + CELL, y,        x + CELL, y + CELL);
+          if (cell.bottom) drawLine(x,        y + CELL, x + CELL, y + CELL);
+          if (cell.left)   drawLine(x,        y,        x,        y + CELL);
+        }
+      }
+    }
+
+    // ---- 2. The player (position in CELL units, not pixels) ----
+    const player = {
+      x: 0.5,        // middle of column 0
+      y: 0.5,        // middle of row 0
+      angle: 0,      // facing right (radians): left/right look
+      pitch: 0,      // up/down look (radians, only used for the camera)
+      radius: 0.12   // size, in cells (also update CATCH_DIST in rules.js if you change this)
+    };
+    const MOVE_SPEED = 1.2; // cells per second
+    const TURN_SPEED = 3;   // radians per second
+
+    // ---- 3. Keyboard: remember which keys are held down ----
+    const keys = {};
+    window.addEventListener("keydown", function (e) { keys[e.key.toLowerCase()] = true;  });
+    window.addEventListener("keyup",   function (e) { keys[e.key.toLowerCase()] = false; });
+
+    // ---- 4. Collisions: push a circle out of any wall it overlaps ----
+    // Walls are line segments in cell units. Find the point on the wall
+    // closest to the circle's centre; if it's closer than the radius,
+    // push the circle straight away from that point.
+    function pushOutOfWall(p, x1, y1, x2, y2) {
+      const dx = x2 - x1, dy = y2 - y1;
+      let t = ((p.x - x1) * dx + (p.y - y1) * dy) / (dx * dx + dy * dy);
+      t = Math.max(0, Math.min(1, t));          // stay on the segment
+      const cx = x1 + t * dx, cy = y1 + t * dy; // closest point on wall
+      const ox = p.x - cx, oy = p.y - cy;
+      const dist = Math.hypot(ox, oy);
+      if (dist > 0 && dist < p.radius) {
+        const push = (p.radius - dist) / dist;
+        p.x += ox * push;
+        p.y += oy * push;
+      }
+    }
+
+    function resolveCollisions(p) {
+      const pr = Math.floor(p.y), pc = Math.floor(p.x);
+      // Check the player's cell and its 8 neighbours (catches wall corners too)
+      for (let r = pr - 1; r <= pr + 1; r++) {
+        for (let c = pc - 1; c <= pc + 1; c++) {
+          if (r < 0 || r >= ROWS || c < 0 || c >= COLS) continue;
+          const cell = grid[r][c];
+          if (cell.top)    pushOutOfWall(p, c,     r,     c + 1, r);
+          if (cell.right)  pushOutOfWall(p, c + 1, r,     c + 1, r + 1);
+          if (cell.bottom) pushOutOfWall(p, c,     r + 1, c + 1, r + 1);
+          if (cell.left)   pushOutOfWall(p, c,     r,     c,     r + 1);
+        }
+      }
+    }
+
+    // ---- 5. UPDATE: the game rules ----
+    function update(dt) {
+      // Turning with arrow keys (the mouse turns too: see "Mouse look")
+      if (keys["arrowleft"])  player.angle -= TURN_SPEED * dt;
+      if (keys["arrowright"]) player.angle += TURN_SPEED * dt;
+
+      // forward: +1 forward, -1 back (W/S or ↑/↓)
+      // side:    +1 right,   -1 left (D/A = strafe)
+      let forward = 0, side = 0;
+      if (keys["arrowup"]   || keys["w"]) forward += 1;
+      if (keys["arrowdown"] || keys["s"]) forward -= 1;
+      if (keys["d"]) side += 1;
+      if (keys["a"]) side -= 1;
+
+      // Moving diagonally (W + D) shouldn't be faster than straight,
+      // so shrink the step when both are pressed.
+      const len = Math.hypot(forward, side);
+      if (len > 0) {
+        forward /= len;
+        side /= len;
+        // "right" is the facing direction turned 90°: (-sin, cos)
+        const dx = Math.cos(player.angle) * forward - Math.sin(player.angle) * side;
+        const dy = Math.sin(player.angle) * forward + Math.cos(player.angle) * side;
+        const speed = sprintUntil > performance.now() ? MOVE_SPEED * SPRINT_MULTIPLIER : MOVE_SPEED;
+        player.x += dx * speed * dt;
+        player.y += dy * speed * dt;
+      }
+
+      resolveCollisions(player);
+    }
+
+    // ---- 6. NETWORK: share our position, hear about everyone else ----
+    const socket = io();          // connect to the server this page came from
+    // Other players, by id. Each has where we DRAW them (x, y, angle)
+    // and the latest position the server told us (tx, ty, ta = "target").
+    const others = {};
+
+    socket.on("playerMoved", function (data) {
+      const o = others[data.id];
+      if (!o) {
+        // First time we hear about them: put them straight at the target
+        others[data.id] = { x: data.x, y: data.y, angle: data.angle,
+                            tx: data.x, ty: data.y, ta: data.angle };
+      } else {
+        o.tx = data.x;
+        o.ty = data.y;
+        o.ta = data.angle;
+      }
+    });
+
+    // Interpolation: each frame, slide every other player part of the way
+    // toward their target, instead of jumping there 20 times a second.
+    const SMOOTHING = 5;   // higher = snappier, lower = smoother but further behind
+    function smoothOthers(dt) {
+      const k = 1 - Math.exp(-SMOOTHING * dt);   // same feel at any frame rate
+      for (const id in others) {
+        const o = others[id];
+        o.x += (o.tx - o.x) * k;
+        o.y += (o.ty - o.y) * k;
+        // Turn the short way round (e.g. from 350° to 10° is +20°, not -340°)
+        const da = Math.atan2(Math.sin(o.ta - o.angle), Math.cos(o.ta - o.angle));
+        o.angle += da * k;
+      }
+    }
+    socket.on("playerLeft", function (id) {
+      delete others[id];
+    });
+
+    // ---- Lobby: create or join a room ----
+    const lobby      = document.getElementById("lobby");
+    const lobbyError = document.getElementById("lobbyError");
+    const nameInput  = document.getElementById("nameInput");
+    const codeInput  = document.getElementById("codeInput");
+    const roomBar    = document.getElementById("roomBar");
+
+    document.getElementById("createBtn").onclick = function () {
+      lobbyError.textContent = "";
+      socket.emit("create", { name: nameInput.value });
+    };
+    document.getElementById("joinBtn").onclick = function () {
+      lobbyError.textContent = "";
+      socket.emit("join", { roomCode: codeInput.value, name: nameInput.value });
+    };
+    codeInput.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") document.getElementById("joinBtn").click();
+    });
+
+    socket.on("joinError", function (message) {
+      lobbyError.textContent = message;
+    });
+
+    // ---- Screens: "home" (create/join), "waiting" (pick a team), "game" ----
+    const waiting     = document.getElementById("waiting");
+    const startBtn    = document.getElementById("startBtn");
+    const waitingNote = document.getElementById("waitingNote");
+
+    function showScreen(name) {
+      lobby.classList.toggle("hidden", name !== "home");
+      waiting.classList.toggle("hidden", name !== "waiting");
+      roomBar.classList.toggle("hidden", name !== "game");
+      document.getElementById("gameArea").classList.toggle("hidden", name !== "game");
+      nameInput.blur();
+      codeInput.blur();
+    }
+
+    let roles = {};        // every player's role, by id: "catcher" | "runner"
+    let inRound = false;   // are WE playing in the current round?
+
+    // Pick a team / start the round (the server checks these are allowed)
+    document.getElementById("beCatcherBtn").onclick = function () { socket.emit("chooseRole", "catcher"); };
+    document.getElementById("beRunnerBtn").onclick  = function () { socket.emit("chooseRole", "runner");  };
+    startBtn.onclick = function () { socket.emit("start"); };
+
+    // Fill one team's list with names (textContent, never innerHTML: names come from other players)
+    function fillTeam(listId, players, hostId) {
+      const list = document.getElementById(listId);
+      list.textContent = "";
+      for (const p of players) {
+        const li = document.createElement("li");
+        li.textContent = p.name + (p.id === hostId ? " ★" : "");
+        if (p.id === socket.id) li.className = "me";
+        list.appendChild(li);
+      }
+    }
+
+    // The room's state: sent whenever someone joins, leaves, switches team,
+    // or the round starts or ends.
+    socket.on("roomInfo", function (info) {
+      roles = {};
+      for (const p of info.players) roles[p.id] = p.role;
+
+      const catchers = info.players.filter(function (p) { return p.role === "catcher"; });
+      const runners  = info.players.filter(function (p) { return p.role === "runner"; });
+      fillTeam("catcherList", catchers, info.hostId);
+      fillTeam("runnerList", runners, info.hostId);
+      document.getElementById("waitingCode").textContent = info.code;
+      document.getElementById("roomCode").textContent = info.code;
+
+      const isHost = info.hostId === socket.id;
+      const ready = catchers.length >= 1 && runners.length >= 1;
+
+      if (info.phase === "lobby") {
+        inRound = false;
+        banner.classList.add("hidden");
+        showScreen("waiting");
+        startBtn.classList.toggle("hidden", !isHost);
+        startBtn.disabled = !ready;
+        if (!ready)       waitingNote.textContent = "Need at least 1 catcher and 1 runner.";
+        else if (isHost)  waitingNote.textContent = "Ready when you are!";
+        else              waitingNote.textContent = "Waiting for the host (★) to start…";
+      } else if (!inRound) {
+        // A round is already being played and we joined too late
+        showScreen("waiting");
+        startBtn.classList.add("hidden");
+        waitingNote.textContent = "A round is in progress. You'll join the next one.";
+      }
+    });
+
+    // The host started the round: get the maze and our starting spot
+    let started = false;
+    socket.on("roundStart", function (data) {
+      const spawn = data.spawns[socket.id];
+      if (!spawn) return;                 // we're not in this round
+
+      grid = data.maze;
+      ROWS = grid.length;
+      COLS = grid[0].length;
+      canvas.width = COLS * CELL;
+      canvas.height = ROWS * CELL;
+      buildMaze3D();
+      clearPowers();
+      for (const id in others) delete others[id];
+      frozenIds.clear();
+      document.getElementById("frozenNote").classList.add("hidden");
+      banner.classList.add("hidden");
+
+      player.x = spawn.x;
+      player.y = spawn.y;
+      player.angle = spawn.angle;
+      player.pitch = 0;
+      document.getElementById("myRole").textContent = roles[socket.id];
+
+      inRound = true;
+      showScreen("game");
+      if (!started) {
+        started = true;
+        lastTime = performance.now();
+        requestAnimationFrame(gameLoop);
+      }
+    });
+
+    // ---- Catching: the server tells us who is frozen / unfrozen ----
+    const frozenIds = new Set();          // ids of frozen players (maybe including us)
+    const banner = document.getElementById("banner");
+
+    socket.on("frozen", function (data) {
+      if (data.frozen) frozenIds.add(data.id);
+      else frozenIds.delete(data.id);
+      if (data.id === socket.id) {
+        document.getElementById("frozenNote").classList.toggle("hidden", !data.frozen);
+      }
+    });
+
+    // ---- Power-ups ----
+    const POWER_INFO = {
+      sprint: { name: "Sprint",      color: "#ffd23f" },   // yellow
+      freeze: { name: "Freeze shot", color: "#3fa9ff" },   // blue
+      radar:  { name: "Radar",       color: "#4cdb6a" }    // green
+    };
+    const SPRINT_MULTIPLIER = 1.5;
+
+    const powersOnMap = {};      // id -> { type, x, y, mesh }
+    let heldPower = null;        // what we're carrying, or null
+    let sprintUntil = 0;         // these are performance.now() times, in ms
+    let radarUntil = 0;
+    const stunnedUntil = {};     // player id -> time their stun wears off
+
+    function isStunned(id) {
+      return (stunnedUntil[id] || 0) > performance.now();
+    }
+
+    // HUD text: what we hold, and any effect running right now
+    function updatePowerNote() {
+      const note = document.getElementById("powerNote");
+      note.textContent = "Power: ";
+      if (heldPower) {
+        const b = document.createElement("b");
+        b.textContent = POWER_INFO[heldPower].name;
+        b.style.background = POWER_INFO[heldPower].color;
+        note.appendChild(b);
+        note.appendChild(document.createTextNode(" (Space to use)"));
+      } else {
+        note.appendChild(document.createTextNode("none"));
+      }
+      const now = performance.now();
+      if (sprintUntil > now) note.appendChild(document.createTextNode(" · 🏃 Sprint " + Math.ceil((sprintUntil - now) / 1000) + "s"));
+      if (radarUntil > now)  note.appendChild(document.createTextNode(" · 📡 Radar " + Math.ceil((radarUntil - now) / 1000) + "s"));
+      if (isStunned(socket.id)) note.appendChild(document.createTextNode(" · ⚡ STUNNED"));
+    }
+
+    socket.on("powerSpawned", function (w) {
+      powersOnMap[w.id] = { type: w.type, x: w.x, y: w.y, mesh: makePowerMesh(w) };
+    });
+
+    socket.on("powerTaken", function (data) {
+      const w = powersOnMap[data.powerId];
+      if (!w) return;
+      scene.remove(w.mesh);
+      w.mesh.material.dispose();
+      delete powersOnMap[data.powerId];
+    });
+
+    socket.on("holding", function (data) {   // only sent to us
+      heldPower = data.type;
+    });
+
+    socket.on("sprint", function (data) {
+      sprintUntil = performance.now() + data.duration;
+    });
+
+    socket.on("radar", function (data) {
+      radarUntil = performance.now() + data.duration;
+    });
+
+    // Someone fired a freeze shot: draw the bolt, and stun whoever it hit
+    socket.on("shot", function (s) {
+      showBolt(s.x1, s.y1, s.x2, s.y2);
+      if (s.hitId) stunnedUntil[s.hitId] = performance.now() + s.stunMs;
+    });
+
+    // Space = use the power we're holding
+    window.addEventListener("keydown", function (e) {
+      if (e.code !== "Space" || !inRound) return;
+      e.preventDefault();                       // don't scroll the page
+      if (heldPower && !e.repeat) socket.emit("usePower");
+    });
+
+    function clearPowers() {
+      for (const id in powersOnMap) {
+        scene.remove(powersOnMap[id].mesh);
+        powersOnMap[id].mesh.material.dispose();
+        delete powersOnMap[id];
+      }
+      for (const id in stunnedUntil) delete stunnedUntil[id];
+      heldPower = null;
+      sprintUntil = 0;
+      radarUntil = 0;
+    }
+
+    // Round finished: show who won. The server sends us back to the
+    // waiting room a few seconds later (via roomInfo).
+    socket.on("roundOver", function (data) {
+      inRound = false;                    // stop moving
+      document.exitPointerLock();         // give the mouse back for the lobby buttons
+      banner.textContent = data.winner === "catchers" ? "Catchers win! 🔴" : "Runners win! 🔵";
+      banner.classList.remove("hidden");
+    });
+
+    // Lost the server (it restarted, or Wi-Fi dropped): our room is gone
+    socket.on("disconnect", function () {
+      inRound = false;
+      document.exitPointerLock();
+      showScreen("home");
+      lobbyError.textContent = "Disconnected from the server. Create or join a room again.";
+    });
+
+    // Send our position 20 times a second (not every frame: that would
+    // be 60+ messages a second per player, mostly wasted)
+    const SEND_INTERVAL = 0.05;
+    let sendTimer = 0;
+    function sendPosition(dt) {
+      sendTimer += dt;
+      if (sendTimer >= SEND_INTERVAL) {
+        sendTimer = 0;
+        socket.emit("move", { x: player.x, y: player.y, angle: player.angle });
+      }
+    }
+
+    // ---- 7. DRAW: show the current state ----
+    const ROLE_COLORS = { catcher: "#e33", runner: "#36f" };   // red / blue
+
+    function drawPlayer(p, color, isMe) {
+      const px = p.x * CELL;               // cell units -> pixels
+      const py = p.y * CELL;
+      const pr = player.radius * CELL;
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(px, py, pr, 0, Math.PI * 2);
+      ctx.fill();
+      if (isMe) {                          // black ring = you
+        ctx.strokeStyle = "#000";
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = color;
+      drawLine(px, py,
+               px + Math.cos(p.angle) * pr * 2,
+               py + Math.sin(p.angle) * pr * 2);
+    }
+
+    // Minimap: the maze, power-ups, you, and your TEAMMATES.
+    // Opponents only appear while a Radar is running.
+    function drawMinimap() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawMaze();
+      for (const id in powersOnMap) {                 // power-ups: small coloured squares
+        const w = powersOnMap[id];
+        ctx.fillStyle = POWER_INFO[w.type].color;
+        ctx.fillRect(w.x * CELL - 3, w.y * CELL - 3, 6, 6);
+      }
+      const radarOn = radarUntil > performance.now();
+      for (const id in others) {
+        if (roles[id] === roles[socket.id] || radarOn) drawPlayer(others[id], colorFor(id), false);
+      }
+      drawPlayer(player, colorFor(socket.id), true);
+    }
+
+    function draw() {
+      drawMinimap();
+      updatePowerNote();
+      render3D();
+    }
+
+    const FROZEN_COLOR = "#9de8ff";      // icy light blue
+    function colorFor(id) {
+      if (frozenIds.has(id) || isStunned(id)) return FROZEN_COLOR;
+      return ROLE_COLORS[roles[id]] || "#888";
+    }
+
+    // ---- 7b. 3D VIEW (Three.js) ----
+    // Our 2D world maps onto the 3D floor like this:
+    //   2D x (columns, →)  ->  3D x
+    //   2D y (rows, ↓)     ->  3D z
+    //   3D y is "up" (height). Walls are 1 tall, eyes are at 0.5.
+    const WALL_HEIGHT = 1.4;   // taller walls + lower eyes = you feel small in a big maze
+    const EYE_HEIGHT = 0.3;
+    const FOG_COLOR = 0x10131a;
+
+    const view3d = document.getElementById("view3d");
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    view3d.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(FOG_COLOR);
+    scene.fog = new THREE.Fog(FOG_COLOR, 0.5, 5);     // fades out between 0.5 and 5 cells away
+
+    // FOV 75°, near/far clipping planes: nothing nearer than 0.02 or further than 50 is drawn.
+    // Near must stay smaller than (radius - half a wall's thickness), or you'd see through walls up close.
+    const camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.02, 50);
+
+    // Light: soft light from everywhere + one "sun" so walls facing different ways get different shades
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 1.2));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+    sun.position.set(3, 10, 5);
+    scene.add(sun);
+
+    // Size the 3D view to fit the window (16:9, up to 960 wide)
+    function resize3D() {
+      const w = Math.min(window.innerWidth - 32, 960);
+      const h = Math.round(w * 9 / 16);
+      renderer.setSize(w, h);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+    resize3D();
+    window.addEventListener("resize", resize3D);
+
+    // Build the maze's walls + floor as 3D objects (new maze every round)
+    const mazeGroup = new THREE.Group();     // one container, so we can clear it easily
+    scene.add(mazeGroup);
+    const wallMaterial  = new THREE.MeshLambertMaterial({ color: 0x8a8fa3 });
+    const floorMaterial = new THREE.MeshLambertMaterial({ color: 0x3b3f4a });
+    const WALL_THICK = 0.1;
+    // A wall along x, and one along z. Slightly longer than 1 so corners close up.
+    const wallGeoX = new THREE.BoxGeometry(1 + WALL_THICK, WALL_HEIGHT, WALL_THICK);
+    const wallGeoZ = new THREE.BoxGeometry(WALL_THICK, WALL_HEIGHT, 1 + WALL_THICK);
+
+    function addWall(geo, x, z) {
+      const wall = new THREE.Mesh(geo, wallMaterial);
+      wall.position.set(x, WALL_HEIGHT / 2, z);
+      mazeGroup.add(wall);
+    }
+
+    function buildMaze3D() {
+      mazeGroup.clear();
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(COLS, ROWS), floorMaterial);
+      floor.rotation.x = -Math.PI / 2;               // planes start upright; lay it flat
+      floor.position.set(COLS / 2, 0, ROWS / 2);
+      mazeGroup.add(floor);
+
+      // Each wall is shared by two cells, so only build each one once:
+      // every cell's top + left wall, plus the far right and bottom edges.
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          const cell = grid[r][c];
+          if (cell.top)                      addWall(wallGeoX, c + 0.5, r);
+          if (cell.left)                     addWall(wallGeoZ, c,       r + 0.5);
+          if (r === ROWS - 1 && cell.bottom) addWall(wallGeoX, c + 0.5, r + 1);
+          if (c === COLS - 1 && cell.right)  addWall(wallGeoZ, c + 1,   r + 0.5);
+        }
+      }
+    }
+
+    // Other players: one ball each, created the first time we see them
+    const playerMeshes = {};                         // id -> mesh
+    const ballGeo = new THREE.SphereGeometry(player.radius, 20, 14);
+
+    function syncPlayers3D() {
+      for (const id in others) {
+        let mesh = playerMeshes[id];
+        if (!mesh) {
+          mesh = new THREE.Mesh(ballGeo, new THREE.MeshLambertMaterial());
+          scene.add(mesh);
+          playerMeshes[id] = mesh;
+        }
+        mesh.position.set(others[id].x, player.radius, others[id].y);   // resting on the floor
+        mesh.material.color.set(colorFor(id));
+      }
+      // Remove balls for players who left
+      for (const id in playerMeshes) {
+        if (!others[id]) {
+          scene.remove(playerMeshes[id]);
+          playerMeshes[id].material.dispose();       // free GPU memory
+          delete playerMeshes[id];
+        }
+      }
+    }
+
+    // ---- Power-ups in 3D: spinning, bobbing gems; and freeze-shot bolts ----
+    const gemGeo = new THREE.OctahedronGeometry(0.12);
+    function makePowerMesh(w) {
+      // MeshBasicMaterial ignores lighting, so the gems look like they glow
+      const mesh = new THREE.Mesh(gemGeo, new THREE.MeshBasicMaterial({ color: POWER_INFO[w.type].color }));
+      mesh.position.set(w.x, 0.25, w.y);
+      scene.add(mesh);
+      return mesh;
+    }
+
+    const bolts = [];            // { line, until }
+    function showBolt(x1, y1, x2, y2) {
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(x1, EYE_HEIGHT - 0.05, y1),
+        new THREE.Vector3(x2, EYE_HEIGHT - 0.05, y2)
+      ]);
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: POWER_INFO.freeze.color }));
+      scene.add(line);
+      bolts.push({ line: line, until: performance.now() + 300 });   // visible for 0.3 s
+    }
+
+    function animatePowers3D() {
+      const t = performance.now() / 1000;
+      for (const id in powersOnMap) {
+        const mesh = powersOnMap[id].mesh;
+        mesh.rotation.y = t * 2;                         // spin
+        mesh.position.y = 0.25 + Math.sin(t * 3) * 0.04; // bob up and down
+      }
+      for (let i = bolts.length - 1; i >= 0; i--) {      // remove bolts that have faded
+        if (performance.now() > bolts[i].until) {
+          scene.remove(bolts[i].line);
+          bolts[i].line.geometry.dispose();
+          bolts[i].line.material.dispose();
+          bolts.splice(i, 1);
+        }
+      }
+    }
+
+    // ---- Mouse look (Pointer Lock API) ----
+    // Clicking the 3D view "locks" the mouse: the cursor disappears and we get
+    // raw movement (movementX/Y) that never hits the edge of the screen. Esc unlocks.
+    const MOUSE_SENSITIVITY = 0.0025;   // radians per pixel of mouse movement
+    const MAX_PITCH = 1.2;              // can't look further up/down than ~70°
+    const lookHint = document.getElementById("lookHint");
+
+    view3d.addEventListener("click", function () {
+      if (inRound) renderer.domElement.requestPointerLock();
+    });
+
+    function mouseLocked() {
+      return document.pointerLockElement === renderer.domElement;
+    }
+
+    document.addEventListener("mousemove", function (e) {
+      if (!mouseLocked() || !inRound) return;
+      player.angle += e.movementX * MOUSE_SENSITIVITY;
+      player.pitch -= e.movementY * MOUSE_SENSITIVITY;          // mouse up = look up
+      player.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, player.pitch));
+    });
+
+    // Show "click to look around" whenever we're playing without the mouse locked
+    function updateLookHint() {
+      lookHint.classList.toggle("hidden", !inRound || mouseLocked());
+    }
+    document.addEventListener("pointerlockchange", updateLookHint);
+
+    function render3D() {
+      updateLookHint();
+      // Camera = our eyes: at our position, looking the way we face (and up/down by pitch)
+      camera.position.set(player.x, EYE_HEIGHT, player.y);
+      const flat = Math.cos(player.pitch);      // looking up/down shortens the sideways part
+      camera.lookAt(player.x + Math.cos(player.angle) * flat,
+                    EYE_HEIGHT + Math.sin(player.pitch),
+                    player.y + Math.sin(player.angle) * flat);
+      syncPlayers3D();
+      animatePowers3D();
+      renderer.render(scene, camera);
+    }
+
+    // ---- 8. The game loop (started when the first round starts) ----
+    let lastTime = performance.now();
+    function gameLoop(now) {
+      // Seconds since last frame. Capped, so a lag spike (or switching
+      // tabs) can't make the player jump through a wall in one step.
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+
+      // only move while playing, not frozen, and not stunned by a freeze shot
+      if (inRound && !frozenIds.has(socket.id) && !isStunned(socket.id)) {
+        update(dt);
+        sendPosition(dt);
+      }
+      smoothOthers(dt);
+      draw();
+      requestAnimationFrame(gameLoop);
+    }
+  </script>
+</body>
+</html>

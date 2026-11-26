@@ -1,0 +1,9 @@
+# Downloaded libraries: anyone can recreate these with "npm install"
+node_modules/
+
+# Secrets and local settings (never commit these)
+.env
+
+# Clutter from editors and operating systems
+.DS_Store
+Thumbs.db
