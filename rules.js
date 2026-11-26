@@ -3,6 +3,13 @@
 
 const CATCH_DIST = 0.32;          // centre-to-centre, in cells (bodies are 0.24 wide, plus a bit of slack)
 const RESCUE_PROTECTION_MS = 2000; // a rescued runner can't be re-frozen for 2 seconds
+const BODY_HEIGHT = 0.24;         // a character is 0.24 tall: jump higher than this to clear someone
+
+// Do two characters overlap in height? (z = how high each one is jumping)
+// If one is jumping clear over the other, they don't touch.
+function heightsOverlap(a, b) {
+  return Math.abs((a.z || 0) - (b.z || 0)) < BODY_HEIGHT;
+}
 
 function distance(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
@@ -33,8 +40,9 @@ function updateTags(room, now) {
     if (now < (catcher.stunnedUntil || 0)) continue;
     for (const [runnerId, runner] of runners) {
       if (runner.frozen || now < runner.protectedUntil) continue;
-      if (distance(catcher, runner) < CATCH_DIST) {
+      if (distance(catcher, runner) < CATCH_DIST && heightsOverlap(catcher, runner)) {
         runner.frozen = true;
+        runner.z = 0;            // frozen mid-jump: they drop (and stop sending moves)
         changes.push({ id: runnerId, frozen: true });
       }
     }

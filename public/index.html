@@ -32,8 +32,12 @@
     /* Game area: 3D view, with the minimap and a message banner on top of it */
     #gameArea { position: relative; }
     #view3d canvas { display: block; background: #000; }
-    #game { position: absolute; top: 10px; left: 10px;            /* the minimap */
-            background: rgba(255, 255, 255, 0.85); border: 2px solid #000; }
+    #game { position: absolute; top: 4px; left: 14px;              /* the minimap */
+            background: rgba(255, 255, 255, 0.85); border: 2px solid #000; border-radius: 50%;
+            /* Tilt it back like a GPS screen: perspective = how strong the 3D effect is,
+               rotateX = how far it leans back */
+            transform: perspective(400px) rotateX(45deg);
+            transform-origin: center bottom; }
     #banner { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
               font-size: 40px; font-weight: bold; color: #fff; background: rgba(0, 0, 0, 0.6);
               text-align: center; }
@@ -97,7 +101,8 @@
   <script type="module">
     import * as THREE from "three";
 
-    const CELL = 10;     // minimap: pixels per cell
+    const CELL = 16;          // minimap: pixels per cell
+    const MINIMAP_SIZE = 200; // minimap window size in pixels (shows ~12 cells across)
 
     // The maze now comes from the SERVER (see maze.js), so every
     // player gets the same one. Until it arrives, these are empty.
@@ -138,9 +143,11 @@
       y: 0.5,        // middle of row 0
       angle: 0,      // facing right (radians): left/right look
       pitch: 0,      // up/down look (radians, only used for the camera)
-      radius: 0.12   // size, in cells (also update CATCH_DIST in rules.js if you change this)
+      radius: 0.12,  // size, in cells (also update CATCH_DIST in rules.js if you change this)
+      z: 0,          // height above the floor (jumping), in cells
+      vz: 0          // upward speed while jumping, in cells per second
     };
-    const MOVE_SPEED = 1.2; // cells per second
+    const MOVE_SPEED = 2; // cells per second
     const TURN_SPEED = 3;   // radians per second
 
     // ---- 3. Keyboard: remember which keys are held down ----
@@ -222,12 +229,13 @@
       const o = others[data.id];
       if (!o) {
         // First time we hear about them: put them straight at the target
-        others[data.id] = { x: data.x, y: data.y, angle: data.angle,
-                            tx: data.x, ty: data.y, ta: data.angle };
+        others[data.id] = { x: data.x, y: data.y, z: data.z || 0, angle: data.angle,
+                            tx: data.x, ty: data.y, tz: data.z || 0, ta: data.angle };
       } else {
         o.tx = data.x;
         o.ty = data.y;
         o.ta = data.angle;
+        o.tz = data.z || 0;
       }
     });
 
@@ -240,6 +248,7 @@
         const o = others[id];
         o.x += (o.tx - o.x) * k;
         o.y += (o.ty - o.y) * k;
+        o.z += (o.tz - o.z) * k;
         // Turn the short way round (e.g. from 350° to 10° is +20°, not -340°)
         const da = Math.atan2(Math.sin(o.ta - o.angle), Math.cos(o.ta - o.angle));
         o.angle += da * k;
@@ -348,8 +357,8 @@
       grid = data.maze;
       ROWS = grid.length;
       COLS = grid[0].length;
-      canvas.width = COLS * CELL;
-      canvas.height = ROWS * CELL;
+      canvas.width = MINIMAP_SIZE;          // fixed-size window that follows us around
+      canvas.height = MINIMAP_SIZE;
       buildMaze3D();
       clearPowers();
       for (const id in others) delete others[id];
@@ -361,6 +370,8 @@
       player.y = spawn.y;
       player.angle = spawn.angle;
       player.pitch = 0;
+      player.z = 0;
+      player.vz = 0;
       document.getElementById("myRole").textContent = roles[socket.id];
 
       inRound = true;
@@ -379,6 +390,7 @@
     socket.on("frozen", function (data) {
       if (data.frozen) frozenIds.add(data.id);
       else frozenIds.delete(data.id);
+      if (data.frozen && others[data.id]) others[data.id].tz = 0;   // frozen mid-jump: drop to the floor
       if (data.id === socket.id) {
         document.getElementById("frozenNote").classList.toggle("hidden", !data.frozen);
       }
@@ -411,7 +423,7 @@
         b.textContent = POWER_INFO[heldPower].name;
         b.style.background = POWER_INFO[heldPower].color;
         note.appendChild(b);
-        note.appendChild(document.createTextNode(" (Space to use)"));
+        note.appendChild(document.createTextNode(" (E to use)"));
       } else {
         note.appendChild(document.createTextNode("none"));
       }
@@ -448,14 +460,16 @@
     // Someone fired a freeze shot: draw the bolt, and stun whoever it hit
     socket.on("shot", function (s) {
       showBolt(s.x1, s.y1, s.x2, s.y2);
-      if (s.hitId) stunnedUntil[s.hitId] = performance.now() + s.stunMs;
+      if (s.hitId) {
+        stunnedUntil[s.hitId] = performance.now() + s.stunMs;
+        if (others[s.hitId]) others[s.hitId].tz = 0;
+      }
     });
 
-    // Space = use the power we're holding
+    // E = use the power we're holding
     window.addEventListener("keydown", function (e) {
-      if (e.code !== "Space" || !inRound) return;
-      e.preventDefault();                       // don't scroll the page
-      if (heldPower && !e.repeat) socket.emit("usePower");
+      if (e.code !== "KeyE" || !inRound || e.repeat) return;
+      if (heldPower) socket.emit("usePower");
     });
 
     function clearPowers() {
@@ -495,7 +509,7 @@
       sendTimer += dt;
       if (sendTimer >= SEND_INTERVAL) {
         sendTimer = 0;
-        socket.emit("move", { x: player.x, y: player.y, angle: player.angle });
+        socket.emit("move", { x: player.x, y: player.y, z: player.z, angle: player.angle });
       }
     }
 
@@ -524,8 +538,17 @@
 
     // Minimap: the maze, power-ups, you, and your TEAMMATES.
     // Opponents only appear while a Radar is running.
+    // It's "heading-up" like a car GPS: you stay in the centre, and the map
+    // turns around you so the way you're facing is always the top of the map.
+    // (CSS tilts the whole canvas back in 3D: see #game in the styles.)
     function drawMinimap() {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);            // reset any rotation from last frame
       ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      ctx.save();
+      ctx.translate(canvas.width / 2, canvas.height / 2);   // 3. put that point in the middle
+      ctx.rotate(-Math.PI / 2 - player.angle);              // 2. turn so our facing points up
+      ctx.translate(-player.x * CELL, -player.y * CELL);    // 1. move our position to (0, 0)
       drawMaze();
       for (const id in powersOnMap) {                 // power-ups: small coloured squares
         const w = powersOnMap[id];
@@ -537,6 +560,7 @@
         if (roles[id] === roles[socket.id] || radarOn) drawPlayer(others[id], colorFor(id), false);
       }
       drawPlayer(player, colorFor(socket.id), true);
+      ctx.restore();
     }
 
     function draw() {
@@ -555,9 +579,8 @@
     // Our 2D world maps onto the 3D floor like this:
     //   2D x (columns, →)  ->  3D x
     //   2D y (rows, ↓)     ->  3D z
-    //   3D y is "up" (height). Walls are 1 tall, eyes are at 0.5.
-    const WALL_HEIGHT = 1.4;   // taller walls + lower eyes = you feel small in a big maze
-    const EYE_HEIGHT = 0.3;
+    //   3D y is "up" (height).
+    const WALL_HEIGHT = 1.4;   // tall walls = you feel small in a big maze
     const FOG_COLOR = 0x10131a;
 
     const view3d = document.getElementById("view3d");
@@ -566,7 +589,7 @@
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(FOG_COLOR);
-    scene.fog = new THREE.Fog(FOG_COLOR, 0.5, 5);     // fades out between 0.5 and 5 cells away
+    scene.fog = new THREE.Fog(FOG_COLOR, 1, 5.5);     // fades out between 1 and 5.5 cells from the camera
 
     // FOV 75°, near/far clipping planes: nothing nearer than 0.02 or further than 50 is drawn.
     // Near must stay smaller than (radius - half a wall's thickness), or you'd see through walls up close.
@@ -625,27 +648,45 @@
       }
     }
 
-    // Other players: one ball each, created the first time we see them
-    const playerMeshes = {};                         // id -> mesh
+    // Characters: a ball with a small "nose" cone pointing the way they face.
+    // Used for other players AND for us (we can see ourselves in third person).
     const ballGeo = new THREE.SphereGeometry(player.radius, 20, 14);
+    const noseGeo = new THREE.ConeGeometry(player.radius * 0.35, player.radius * 0.8, 10);
+
+    function makeAvatar() {
+      const material = new THREE.MeshLambertMaterial();
+      const group = new THREE.Group();               // ball + nose move together
+      group.add(new THREE.Mesh(ballGeo, material));
+      const nose = new THREE.Mesh(noseGeo, material);
+      nose.rotation.z = -Math.PI / 2;                // cones point up; turn it to point along +x
+      nose.position.x = player.radius * 1.1;         // stick out of the front of the ball
+      group.add(nose);
+      scene.add(group);
+      return { group: group, material: material };
+    }
+
+    // Put an avatar at a player's position, facing their direction, in their colour
+    function placeAvatar(avatar, p, color) {
+      avatar.group.position.set(p.x, player.radius + (p.z || 0), p.y);   // on the floor, or up in a jump
+      avatar.group.rotation.y = -p.angle;                    // our angle -> Three.js turn
+      avatar.material.color.set(color);
+    }
+
+    const myAvatar = makeAvatar();
+    const otherAvatars = {};                         // id -> avatar
 
     function syncPlayers3D() {
+      placeAvatar(myAvatar, player, colorFor(socket.id));
       for (const id in others) {
-        let mesh = playerMeshes[id];
-        if (!mesh) {
-          mesh = new THREE.Mesh(ballGeo, new THREE.MeshLambertMaterial());
-          scene.add(mesh);
-          playerMeshes[id] = mesh;
-        }
-        mesh.position.set(others[id].x, player.radius, others[id].y);   // resting on the floor
-        mesh.material.color.set(colorFor(id));
+        if (!otherAvatars[id]) otherAvatars[id] = makeAvatar();
+        placeAvatar(otherAvatars[id], others[id], colorFor(id));
       }
-      // Remove balls for players who left
-      for (const id in playerMeshes) {
+      // Remove avatars of players who left
+      for (const id in otherAvatars) {
         if (!others[id]) {
-          scene.remove(playerMeshes[id]);
-          playerMeshes[id].material.dispose();       // free GPU memory
-          delete playerMeshes[id];
+          scene.remove(otherAvatars[id].group);
+          otherAvatars[id].material.dispose();       // free GPU memory
+          delete otherAvatars[id];
         }
       }
     }
@@ -663,8 +704,8 @@
     const bolts = [];            // { line, until }
     function showBolt(x1, y1, x2, y2) {
       const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(x1, EYE_HEIGHT - 0.05, y1),
-        new THREE.Vector3(x2, EYE_HEIGHT - 0.05, y2)
+        new THREE.Vector3(x1, player.radius, y1),     // at body height
+        new THREE.Vector3(x2, player.radius, y2)
       ]);
       const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: POWER_INFO.freeze.color }));
       scene.add(line);
@@ -716,17 +757,79 @@
     }
     document.addEventListener("pointerlockchange", updateLookHint);
 
+    // ---- Close third-person camera ----
+    // The camera floats behind and above our character, looking past it.
+    // Mouse up/down (pitch) swings the camera lower/higher around the character.
+    const CAM_DISTANCE = 0.6;          // how far behind (cells)
+    const CAM_BASE_ELEVATION = 0.35;   // radians above horizontal when pitch is 0
+    const CAM_TARGET_HEIGHT = 0.2;     // the point on our character the camera aims at
+    const raycaster = new THREE.Raycaster();
+    const camTarget = new THREE.Vector3();
+    const camDir = new THREE.Vector3();
+
+    function placeCamera() {
+      camTarget.set(player.x, CAM_TARGET_HEIGHT + player.z * 0.6, player.y);   // follows jumps, a bit softened
+
+      // Direction from our character back towards the camera
+      const elevation = Math.max(-0.1, Math.min(1.3, CAM_BASE_ELEVATION - player.pitch));
+      camDir.set(-Math.cos(player.angle) * Math.cos(elevation),
+                 Math.sin(elevation),
+                 -Math.sin(player.angle) * Math.cos(elevation));
+
+      // Camera collision: cast a ray from the character towards where the camera
+      // wants to be. If a wall (or the floor) is in the way, stop just in front of it,
+      // so the camera never ends up inside or behind a wall.
+      raycaster.set(camTarget, camDir);
+      raycaster.far = CAM_DISTANCE;
+      const hits = raycaster.intersectObjects(mazeGroup.children, false);
+      const dist = hits.length > 0 ? Math.max(0.05, hits[0].distance - 0.04) : CAM_DISTANCE;
+
+      camera.position.copy(camTarget).addScaledVector(camDir, dist);
+      // Look slightly ahead of the character, so you see where you're going
+      camera.lookAt(player.x + Math.cos(player.angle) * 0.3,
+                    CAM_TARGET_HEIGHT + 0.05,
+                    player.y + Math.sin(player.angle) * 0.3);
+    }
+
     function render3D() {
       updateLookHint();
-      // Camera = our eyes: at our position, looking the way we face (and up/down by pitch)
-      camera.position.set(player.x, EYE_HEIGHT, player.y);
-      const flat = Math.cos(player.pitch);      // looking up/down shortens the sideways part
-      camera.lookAt(player.x + Math.cos(player.angle) * flat,
-                    EYE_HEIGHT + Math.sin(player.pitch),
-                    player.y + Math.sin(player.angle) * flat);
+      placeCamera();
       syncPlayers3D();
       animatePowers3D();
       renderer.render(scene, camera);
+    }
+
+    // ---- Jumping ----
+    // A real gravity arc: jump with an upward speed, gravity pulls it down every
+    // frame, land when you reach the floor. Peak height = JUMP_SPEED² / (2 × GRAVITY).
+    // Peak = JUMP_SPEED² / (2 × GRAVITY), time in the air = 2 × JUMP_SPEED / GRAVITY
+    const GRAVITY = 4.8;             // cells per second², pulling down (lower = floatier, longer jump)
+    const JUMP_SPEED = 2.4;          // cells per second, upwards -> peak ≈ 0.6, about 1 s in the air
+    const JUMP_COOLDOWN_MS = 1500;   // from take-off: about half a second on the ground between jumps
+    let lastJumpAt = -Infinity;
+
+    window.addEventListener("keydown", function (e) {
+      if (e.code !== "Space" || !inRound) return;
+      e.preventDefault();                       // Space would otherwise scroll the page
+      if (e.repeat) return;                     // holding Space doesn't auto-jump
+      const now = performance.now();
+      const onGround = player.z === 0;
+      const canAct = !frozenIds.has(socket.id) && !isStunned(socket.id);
+      if (onGround && canAct && now - lastJumpAt >= JUMP_COOLDOWN_MS) {
+        player.vz = JUMP_SPEED;
+        lastJumpAt = now;
+      }
+    });
+
+    // Runs every frame, even when frozen, so a frozen player mid-air still lands
+    function updateJump(dt) {
+      if (player.z === 0 && player.vz === 0) return;
+      player.vz -= GRAVITY * dt;
+      player.z += player.vz * dt;
+      if (player.z <= 0) {                      // landed
+        player.z = 0;
+        player.vz = 0;
+      }
     }
 
     // ---- 8. The game loop (started when the first round starts) ----
@@ -738,6 +841,7 @@
       lastTime = now;
 
       // only move while playing, not frozen, and not stunned by a freeze shot
+      if (inRound) updateJump(dt);
       if (inRound && !frozenIds.has(socket.id) && !isStunned(socket.id)) {
         update(dt);
         sendPosition(dt);

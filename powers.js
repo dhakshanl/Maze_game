@@ -14,6 +14,7 @@ const STUN_MS = 3000;            // freeze shot stuns for 3 s
 const RADAR_MS = 3000;           // radar shows opponents for 3 s
 const SHOT_RANGE = 8;            // cells
 const SHOT_HIT_DIST = 0.2;       // how close the bolt must pass to a player's centre
+const SHOT_DODGE_HEIGHT = 0.2;   // the bolt flies at body height: jump above this and it passes under you
 
 let nextPowerId = 1;
 
@@ -112,6 +113,7 @@ function fireShot(room, shooterId, shooter) {
 
     for (const [id, p] of room.players) {
       if (id === shooterId || !p.inRound || p.role === shooter.role) continue;   // opponents only
+      if ((p.z || 0) > SHOT_DODGE_HEIGHT) continue;   // jumping over the bolt dodges it
       if (Math.hypot(p.x - x, p.y - y) < SHOT_HIT_DIST) {
         return { x1: shooter.x, y1: shooter.y, x2: x, y2: y, hitId: id };
       }

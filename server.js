@@ -11,6 +11,7 @@ const server = http.createServer(app);
 const io = new Server(server);
 
 const PORT = process.env.PORT || 3000;
+const MAX_JUMP_Z = 0.65;   // highest a jump can go (the page's jump peaks at ~0.6), plus a little slack
 
 app.use(express.static(path.join(__dirname, "public")));
 // Let the browser load Three.js from /three/...
@@ -121,6 +122,7 @@ io.on("connection", function (socket) {
       p.x = spawns[id].x;                 // the server now tracks where everyone is
       p.y = spawns[id].y;
       p.angle = spawns[id].angle;
+      p.z = 0;                            // height above the floor (jumping)
       p.frozen = false;
       p.protectedUntil = 0;
     }
@@ -142,10 +144,13 @@ io.on("connection", function (socket) {
     p.x = data.x;                                         // remember it for catch checks
     p.y = data.y;
     if (Number.isFinite(data.angle)) p.angle = data.angle; // needed to aim freeze shots
+    // Jump height: must be a number, and no higher than a real jump can reach
+    p.z = Number.isFinite(data.z) ? Math.max(0, Math.min(MAX_JUMP_Z, data.z)) : 0;
     socket.to(code).emit("playerMoved", {
       id: socket.id,
       x: data.x,
       y: data.y,
+      z: p.z,
       angle: data.angle
     });
   });
@@ -177,7 +182,9 @@ io.on("connection", function (socket) {
     } else if (type === "freeze") {
       const shot = powers.fireShot(room, socket.id, p);
       if (shot.hitId) {
-        room.players.get(shot.hitId).stunnedUntil = now + powers.STUN_MS;
+        const target = room.players.get(shot.hitId);
+        target.stunnedUntil = now + powers.STUN_MS;
+        target.z = 0;                     // stunned mid-jump: they drop (and stop sending moves)
       }
       io.to(room.code).emit("shot", Object.assign({ stunMs: powers.STUN_MS }, shot));
     }
