@@ -14,7 +14,7 @@ A real-time multiplayer 3D maze game for the browser. **Catchers** hunt **runner
 - **Freeze tag.** A caught runner is frozen until a teammate touches them. A rescued runner gets 2 seconds of protection.
 - **Third-person 3D view** built with Three.js: fog that hides distant corridors, mouse look, and a camera that slides in close instead of clipping through walls.
 - **Overgrown ruins.** Concrete-block walls with moss, ivy, grass and rubble, a low sun casting soft shadows, and drifting dust. Every texture is painted in code on a canvas (colour plus a bump map), so there are no image files. Decoration is placed with a seeded random generator, so everyone in a room sees the same ruin. Hundreds of walls are drawn as instanced meshes to keep it fast on phones.
-- **Rigged, animated characters.** Pick one of 10 characters in the lobby with a live 3D preview. Each player gets their own copy of the skeleton, and animations blend between idle, walk, run, roll (slide), hit, punch (freeze blast) and a frozen pose. A glowing ring under each player shows their team.
+- **Rigged, animated characters.** Pick one of 21 characters (10 female, 11 male) in the lobby with a live 3D preview. Each player gets their own copy of the skeleton, and animations blend between idle, walk, run, roll (slide), hit, punch (freeze blast) and a frozen pose. A glowing ring under each player shows their team.
 - **GPS-style minimap.** It rotates with you and is tilted back in 3D. It shows your teammates, never your opponents.
 - **Jumping and sliding.** A gravity-based jump arc: catches and freeze shots check height, so a well-timed jump dodges them. A slide gives a 2× speed burst in a committed direction.
 - **Round timer.** Runners win if anyone is still free after 90 seconds.
@@ -94,9 +94,9 @@ Roles working: one catcher (red) starts in the top-left corner, two runners (blu
 Switched from top-down to a Three.js 3D view, with fog so you can't see far down corridors. The old top-down view became a minimap showing only your team. The game later moved to a close **third-person camera** with wall collision, a rotating GPS-style minimap, jumping and power-ups.
 
 ### 6. Overgrown ruins and rigged characters
-![Third-person view of a catcher chasing a runner through an overgrown ruin](docs/progress/6-ruins-rigged-characters.png)
+![Third-person view of a runner standing in an overgrown ruin, with the minimap and player list on top](docs/progress/6-ruins-rigged-characters.png)
 
-The plain boxes became a sunlit concrete ruin with moss, ivy, shadows and haze, and the balls became rigged, animated characters that players pick in the lobby. The red and blue rings show each player's team. One bug on the way: thin walls let light leak through their corners, because the shadow settings slightly shrink every wall. **Fix:** a much smaller shadow bias, plus a pillar at every corner to seal the seams.
+The plain boxes became a sunlit concrete ruin with moss, ivy, shadows and haze, and the balls became rigged, animated characters that players pick in the lobby. A coloured ring under each player shows their team (blue for runners, red for catchers), and the game now fills the whole screen with the HUD floating on top. One bug on the way: thin walls let light leak through their corners, because the shadow settings slightly shrink every wall. **Fix:** a much smaller shadow bias, plus a pillar at every corner to seal the seams.
 
 ## What's next
 

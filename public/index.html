@@ -25,7 +25,9 @@
                           background: radial-gradient(circle at 50% 40%, #4a4a44, #262622); }
     #charName { text-align: center; font-weight: bold; margin-top: -4px; color: #ddd; }
     .charTag { color: #999; font-size: 13px; margin-left: 6px; }
-    #roomBar { margin-bottom: 12px; }
+    /* Top bar: floats over the top-middle of the game */
+    #roomBar { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 10;
+               padding: 6px 14px; border-radius: 8px; background: rgba(0, 0, 0, 0.55); white-space: nowrap; }
     .roomCode { font-weight: bold; letter-spacing: 3px; color: #fd5; }
 
     /* Waiting room: two team columns + start button */
@@ -43,9 +45,9 @@
     #waitingNote { color: #aaa; min-height: 1.2em; }
 
     /* Game area: 3D view, with the minimap and a message banner on top of it */
-    #gameArea { position: relative; }
+    #gameArea { position: fixed; inset: 0; }   /* the game fills the whole window */
     #view3d canvas { display: block; background: #000; }
-    #game { position: absolute; top: 4px; left: 14px;              /* the minimap */
+    #game { position: absolute; top: 12px; left: 14px;              /* the minimap */
             background: rgba(255, 255, 255, 0.85); border: 2px solid #000; border-radius: 50%;
             /* Tilt it back like a GPS screen: perspective = how strong the 3D effect is,
                rotateX = how far it leans back */
@@ -76,9 +78,9 @@
     .touchBtn.cooling { opacity: 0.35; }   /* dimmed while on cooldown */
     #gameArea { touch-action: none; }   /* stop the browser scrolling/zooming while we play */
 
-    /* Player list: sits just outside the right edge of the game view */
-    #playerPanel { position: absolute; top: 0; left: calc(100% + 12px); width: 190px;
-                   padding: 10px 12px; border-radius: 8px; background: #2c2c2c; font-size: 14px; }
+    /* Player list: floats over the top-right corner of the game */
+    #playerPanel { position: absolute; top: 8px; right: 8px; width: 190px;
+                   padding: 10px 12px; border-radius: 8px; background: rgba(0, 0, 0, 0.55); font-size: 14px; }
     #playerPanel h3 { margin: 6px 0 4px; font-size: 14px; }
     #playerPanel .row { display: flex; justify-content: space-between; gap: 6px; padding: 2px 0; }
     #playerPanel .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -89,11 +91,10 @@
     /* On phones: less space around the game, smaller minimap */
     @media (pointer: coarse) {
       body { padding-top: 4px; }
-      #roomBar { margin-bottom: 4px; font-size: 13px; }
+      #roomBar { top: 4px; padding: 3px 10px; font-size: 12px; }
       #game { width: 110px; height: 110px; }
-      /* No room beside the game on a phone: show the list small, over the top-right corner */
-      #playerPanel { left: auto; right: 6px; top: 6px; width: 140px; padding: 4px 8px; font-size: 11px;
-                     background: rgba(0, 0, 0, 0.5); }
+      /* Smaller player list on a phone */
+      #playerPanel { right: 6px; top: 34px; width: 140px; padding: 4px 8px; font-size: 11px; }
       #playerPanel h3 { font-size: 11px; margin: 2px 0; }
     }
 
@@ -178,7 +179,7 @@
   <script type="module">
     import * as THREE from "three";
     import { setupAtmosphere, buildRuins } from "/world.js";
-    import { Character, CHAR_HEIGHT, chooseAnimation, getCharacterList } from "/characters.js";
+    import { Character, CHAR_HEIGHT, chooseAnimation, getCharacterList, displayName } from "/characters.js";
 
     const CELL = 16;          // minimap: pixels per cell
     const MINIMAP_SIZE = 200; // minimap window size in pixels (shows ~12 cells across)
@@ -492,7 +493,7 @@
         if (p.character) {
           const tag = document.createElement("span");
           tag.className = "charTag";
-          tag.textContent = p.character;
+          tag.textContent = displayName(p.character);
           li.appendChild(tag);
         }
         list.appendChild(li);
@@ -850,19 +851,9 @@
     const camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.02, 50);
 
 
-    // Size the 3D view to fit the window (16:9, up to 960 wide)
+    // The 3D view fills the whole window (and grows when we go fullscreen)
     function resize3D() {
-      let w, h;
-      if (window.matchMedia("(pointer: coarse)").matches) {
-        // Phones: fill the whole screen under the top bar
-        w = window.innerWidth;
-        h = window.innerHeight - 30;
-      } else {
-        // Computers: as big as fits (16:9), leaving room for the top bar and the
-        // player list on the right. Fullscreen makes the window bigger, so the view grows.
-        w = Math.max(320, Math.min(window.innerWidth - 32 - 2 * 214, (window.innerHeight - 70) * 16 / 9));
-        h = Math.round(w * 9 / 16);
-      }
+      const w = window.innerWidth, h = window.innerHeight;
       renderer.setSize(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
@@ -1075,7 +1066,7 @@
     function showCharacter(name) {
       myCharacter = name;
       localStorage.setItem("character", name);
-      document.getElementById("charName").textContent = name;
+      document.getElementById("charName").textContent = displayName(name);
       if (previewChar) previewChar.dispose();
       const c = new Character(name);
       c.ring.visible = false;

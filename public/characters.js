@@ -21,6 +21,13 @@ export function getCharacterList() {
   return listPromise;
 }
 
+// "Female_Adventurer" -> "Adventurer ♀", "Male_King" -> "King ♂"
+export function displayName(id) {
+  const m = /^(Female|Male)_(.+)$/.exec(id || "");
+  if (!m) return id || "";
+  return m[2] + (m[1] === "Female" ? " ♀" : " ♂");
+}
+
 // Load each model file only once. Every player using it gets a clone.
 const loader = new GLTFLoader();
 const cache = {};    // name -> Promise<{ scene, animations, scale, minY }>
