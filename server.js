@@ -1,4 +1,5 @@
 const express = require("express");
+const fs = require("fs");
 const path = require("path");
 const http = require("http");
 const { Server } = require("socket.io");
@@ -17,6 +18,26 @@ const MAX_JUMP_Z = 0.65;   // highest a jump can go (the page's jump peaks at ~0
 app.use(express.static(path.join(__dirname, "public")));
 // Let the browser load Three.js from /three/...
 app.use("/three", express.static(path.join(__dirname, "node_modules", "three")));
+
+// ---- Characters ----
+// Every .glb file in public/models is a character players can pick.
+// Drop a new model in that folder and it shows up in the picker.
+const MODELS_DIR = path.join(__dirname, "public", "models");
+const CHARACTERS = fs.existsSync(MODELS_DIR)
+  ? fs.readdirSync(MODELS_DIR).filter(function (f) { return f.endsWith(".glb"); })
+      .map(function (f) { return f.slice(0, -4); }).sort()
+  : [];
+
+// app.get answers ONE exact path with data we make up on the spot (here, JSON),
+// unlike express.static, which hands out files from a folder.
+app.get("/characters", function (req, res) {
+  res.json(CHARACTERS);
+});
+
+// Only accept a character that's really in the list
+function cleanCharacter(name) {
+  return CHARACTERS.includes(name) ? name : (CHARACTERS[0] || "");
+}
 
 // ---- Rooms ----
 // code -> { code, maze, players: Map(socketId -> { name }) }
@@ -45,7 +66,7 @@ function cleanName(name) {
 function sendRoomInfo(room) {
   const players = [];
   for (const [id, p] of room.players) {
-    players.push({ id: id, name: p.name, role: p.role });
+    players.push({ id: id, name: p.name, role: p.role, character: p.character });
   }
   io.to(room.code).emit("roomInfo", {
     code: room.code,
@@ -55,8 +76,10 @@ function sendRoomInfo(room) {
   });
 }
 
-function joinRoom(socket, room, name) {
-  room.players.set(socket.id, { name: cleanName(name), role: "runner", inRound: false });
+function joinRoom(socket, room, name, character) {
+  room.players.set(socket.id, {
+    name: cleanName(name), character: cleanCharacter(character), role: "runner", inRound: false
+  });
   socket.join(room.code);
   socket.data.roomCode = room.code;
   sendRoomInfo(room);
@@ -77,7 +100,7 @@ io.on("connection", function (socket) {
       players: new Map()
     };
     rooms.set(room.code, room);
-    joinRoom(socket, room, data.name);
+    joinRoom(socket, room, data.name, data.character);
   });
 
   socket.on("join", function (data) {
@@ -89,7 +112,7 @@ io.on("connection", function (socket) {
       socket.emit("joinError", "No room with code " + code);
       return;
     }
-    joinRoom(socket, room, data.name);
+    joinRoom(socket, room, data.name, data.character);
   });
 
   socket.on("chooseRole", function (role) {
@@ -188,7 +211,7 @@ io.on("connection", function (socket) {
         target.stunnedUntil = now + powers.STUN_MS;
         target.z = 0;                     // stunned mid-jump: they drop (and stop sending moves)
       }
-      io.to(room.code).emit("shot", Object.assign({ stunMs: powers.STUN_MS }, shot));
+      io.to(room.code).emit("shot", Object.assign({ stunMs: powers.STUN_MS, shooterId: socket.id }, shot));
     }
   });
 

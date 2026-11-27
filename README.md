@@ -13,9 +13,11 @@ A real-time multiplayer 3D maze game for the browser. **Catchers** hunt **runner
 - **Server-side game loop.** The server runs 20 ticks per second. It detects catches, rescues and wins, and checks every message from players before using it.
 - **Freeze tag.** A caught runner is frozen until a teammate touches them. A rescued runner gets 2 seconds of protection.
 - **Third-person 3D view** built with Three.js: fog that hides distant corridors, mouse look, and a camera that slides in close instead of clipping through walls.
+- **Overgrown ruins.** Concrete-block walls with moss, ivy, grass and rubble, a low sun casting soft shadows, and drifting dust. Every texture is painted in code on a canvas (colour plus a bump map), so there are no image files. Decoration is placed with a seeded random generator, so everyone in a room sees the same ruin. Hundreds of walls are drawn as instanced meshes to keep it fast on phones.
+- **Rigged, animated characters.** Pick one of 10 characters in the lobby with a live 3D preview. Each player gets their own copy of the skeleton, and animations blend between idle, walk, run, roll (slide), hit, punch (freeze blast) and a frozen pose. A glowing ring under each player shows their team.
 - **GPS-style minimap.** It rotates with you and is tilted back in 3D. It shows your teammates, never your opponents.
 - **Jumping and sliding.** A gravity-based jump arc: catches and freeze shots check height, so a well-timed jump dodges them. A slide gives a 2× speed burst in a committed direction.
-- **Round timer.** Runners win if anyone is still free after 3 minutes.
+- **Round timer.** Runners win if anyone is still free after 90 seconds.
 - **Mobile support.** Touch joystick, drag-to-look and on-screen buttons. Any phone on the same Wi-Fi can join.
 - **Power-ups** spawn at random times and places: **Sprint**, **Freeze blast** (stuns the nearest opponent in the cell in front of you, blocked by walls), and **Radar** (shows opponents to your whole team).
 - **Wall-aware rules.** Catches, rescues and blasts use a line-of-sight check through the maze grid, so nothing works through walls. The camera has its own collision body so it can't see through them either.
@@ -57,6 +59,9 @@ maze.js            Maze generation (recursive backtracking), spawn points, maze 
 rules.js           Catching, freezing, rescuing, win detection
 powers.js          Power-up spawning, pickups, freeze-shot raycast
 public/index.html  The game client: lobby, Three.js 3D view, minimap, controls
+public/world.js    The ruin: procedural textures, lighting, shadows, sky, overgrowth
+public/characters.js  Loading rigged .glb characters and blending their animations
+public/models/     The character models (CC0, by Quaternius)
 ```
 
 ---
@@ -88,8 +93,12 @@ Roles working: one catcher (red) starts in the top-left corner, two runners (blu
 
 Switched from top-down to a Three.js 3D view, with fog so you can't see far down corridors. The old top-down view became a minimap showing only your team. The game later moved to a close **third-person camera** with wall collision, a rotating GPS-style minimap, jumping and power-ups.
 
+### 6. Overgrown ruins and rigged characters
+![Third-person view of a catcher chasing a runner through an overgrown ruin](docs/progress/6-ruins-rigged-characters.png)
+
+The plain boxes became a sunlit concrete ruin with moss, ivy, shadows and haze, and the balls became rigged, animated characters that players pick in the lobby. The red and blue rings show each player's team. One bug on the way: thin walls let light leak through their corners, because the shadow settings slightly shrink every wall. **Fix:** a much smaller shadow bias, plus a pillar at every corner to seal the seams.
+
 ## What's next
 
 - **Authoritative movement:** the server moves players from their key inputs, instead of trusting the positions they report.
-- **Round timer:** runners win if anyone is still free when time runs out.
 - **Server-side visibility:** each player is only sent the positions they can actually see.

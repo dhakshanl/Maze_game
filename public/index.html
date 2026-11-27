@@ -19,6 +19,12 @@
     #lobby .row { display: flex; gap: 8px; }
     #lobby .row input { flex: 1; min-width: 0; text-transform: uppercase; }
     #lobbyError { color: #f77; min-height: 1.2em; }
+    #charPicker { display: flex; align-items: center; justify-content: space-between; }
+    #charPicker button { font-size: 18px; padding: 8px 12px; }
+    #charPreview canvas { display: block; border-radius: 10px;
+                          background: radial-gradient(circle at 50% 40%, #4a4a44, #262622); }
+    #charName { text-align: center; font-weight: bold; margin-top: -4px; color: #ddd; }
+    .charTag { color: #999; font-size: 13px; margin-left: 6px; }
     #roomBar { margin-bottom: 12px; }
     .roomCode { font-weight: bold; letter-spacing: 3px; color: #fd5; }
 
@@ -101,6 +107,13 @@
   <div id="lobby">
     <h1>Maze Chase</h1>
     <input id="nameInput" placeholder="Your name" maxlength="12">
+    <!-- Character picker: rotating 3D preview with arrows -->
+    <div id="charPicker">
+      <button id="charPrev" aria-label="Previous character">◀</button>
+      <div id="charPreview"></div>
+      <button id="charNext" aria-label="Next character">▶</button>
+    </div>
+    <div id="charName"></div>
     <button id="createBtn">Create room</button>
     <div class="row">
       <input id="codeInput" placeholder="CODE" maxlength="4">
@@ -156,11 +169,16 @@
 
   <!-- Import map: when the code says import "three", load it from our server -->
   <script type="importmap">
-    { "imports": { "three": "/three/build/three.module.js" } }
+    { "imports": {
+        "three": "/three/build/three.module.js",
+        "three/addons/": "/three/examples/jsm/"
+    } }
   </script>
   <script src="/socket.io/socket.io.js"></script>
   <script type="module">
     import * as THREE from "three";
+    import { setupAtmosphere, buildRuins } from "/world.js";
+    import { Character, CHAR_HEIGHT, chooseAnimation, getCharacterList } from "/characters.js";
 
     const CELL = 16;          // minimap: pixels per cell
     const MINIMAP_SIZE = 200; // minimap window size in pixels (shows ~12 cells across)
@@ -358,7 +376,7 @@
       lobbyError.textContent = "";
       if (!checkConnected()) return;
       goFullscreen();
-      socket.emit("create", { name: nameInput.value });
+      socket.emit("create", { name: nameInput.value, character: myCharacter });
     };
     document.getElementById("joinBtn").onclick = function () {
       lobbyError.textContent = "";
@@ -368,7 +386,7 @@
       }
       if (!checkConnected()) return;
       goFullscreen();
-      socket.emit("join", { roomCode: codeInput.value, name: nameInput.value });
+      socket.emit("join", { roomCode: codeInput.value, name: nameInput.value, character: myCharacter });
     };
 
     // Connection status: tell the player straight away if the server can't be reached
@@ -452,6 +470,7 @@
 
     let roles = {};        // every player's role, by id: "catcher" | "runner"
     let names = {};        // every player's name, by id
+    let characters = {};   // every player's character model, by id
     let roomPlayers = [];  // [{ id, name, role }] from the latest roomInfo
     let roomHostId = null;
     let roundPlayerIds = new Set();   // who is playing in the current round
@@ -470,6 +489,12 @@
         const li = document.createElement("li");
         li.textContent = p.name + (p.id === hostId ? " ★" : "");
         if (p.id === socket.id) li.className = "me";
+        if (p.character) {
+          const tag = document.createElement("span");
+          tag.className = "charTag";
+          tag.textContent = p.character;
+          li.appendChild(tag);
+        }
         list.appendChild(li);
       }
     }
@@ -479,9 +504,11 @@
     socket.on("roomInfo", function (info) {
       roles = {};
       names = {};
+      characters = {};
       for (const p of info.players) {
         roles[p.id] = p.role;
         names[p.id] = p.name;
+        characters[p.id] = p.character;
       }
       roomPlayers = info.players;
       roomHostId = info.hostId;
@@ -684,6 +711,8 @@
     // Someone fired a freeze shot: draw the bolt, and stun whoever it hit
     socket.on("shot", function (s) {
       showBlast(s.x, s.y, s.angle);
+      const shooter = s.shooterId === socket.id ? myAvatar : otherAvatars[s.shooterId];
+      if (shooter) shooter.char.playOnce("Punch_Right");
       if (s.hitId) {
         stunnedUntil[s.hitId] = performance.now() + s.stunMs;
         if (others[s.hitId]) others[s.hitId].tz = 0;
@@ -807,25 +836,19 @@
     //   2D y (rows, ↓)     ->  3D z
     //   3D y is "up" (height).
     const WALL_HEIGHT = 1.4;   // tall walls = you feel small in a big maze
-    const FOG_COLOR = 0x10131a;
 
     const view3d = document.getElementById("view3d");
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     view3d.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(FOG_COLOR);
-    scene.fog = new THREE.Fog(FOG_COLOR, 1, 5.5);     // fades out between 1 and 5.5 cells from the camera
+    // Sky, haze (fog still fades out between 1 and 5.5 cells), sun + shadows, dust: see world.js
+    const atmosphere = setupAtmosphere(scene, renderer, window.matchMedia("(pointer: coarse)").matches);
 
     // FOV 75°, near/far clipping planes: nothing nearer than 0.02 or further than 50 is drawn.
     // Near must stay smaller than (radius - half a wall's thickness), or you'd see through walls up close.
     const camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.02, 50);
 
-    // Light: soft light from everywhere + one "sun" so walls facing different ways get different shades
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 1.2));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.5);
-    sun.position.set(3, 10, 5);
-    scene.add(sun);
 
     // Size the 3D view to fit the window (16:9, up to 960 wide)
     function resize3D() {
@@ -847,81 +870,80 @@
     resize3D();
     window.addEventListener("resize", resize3D);
 
-    // Build the maze's walls + floor as 3D objects (new maze every round)
-    const mazeGroup = new THREE.Group();     // one container, so we can clear it easily
-    scene.add(mazeGroup);
-    const wallMaterial  = new THREE.MeshLambertMaterial({ color: 0x8a8fa3 });
-    const floorMaterial = new THREE.MeshLambertMaterial({ color: 0x3b3f4a });
+    // Build the maze as an overgrown ruin (new maze every round): see world.js
+    const mazeGroup = new THREE.Group();     // walls + floor: the camera bumps into these
+    const decorGroup = new THREE.Group();    // grass, ivy, rubble: just for looks
+    scene.add(mazeGroup, decorGroup);
     const WALL_THICK = 0.1;
-    // A wall along x, and one along z. Slightly longer than 1 so corners close up.
-    const wallGeoX = new THREE.BoxGeometry(1 + WALL_THICK, WALL_HEIGHT, WALL_THICK);
-    const wallGeoZ = new THREE.BoxGeometry(WALL_THICK, WALL_HEIGHT, 1 + WALL_THICK);
-
-    function addWall(geo, x, z) {
-      const wall = new THREE.Mesh(geo, wallMaterial);
-      wall.position.set(x, WALL_HEIGHT / 2, z);
-      mazeGroup.add(wall);
-    }
 
     function buildMaze3D() {
-      mazeGroup.clear();
-      const floor = new THREE.Mesh(new THREE.PlaneGeometry(COLS, ROWS), floorMaterial);
-      floor.rotation.x = -Math.PI / 2;               // planes start upright; lay it flat
-      floor.position.set(COLS / 2, 0, ROWS / 2);
-      mazeGroup.add(floor);
+      buildRuins({
+        grid: grid, rows: ROWS, cols: COLS,
+        solidGroup: mazeGroup, decorGroup: decorGroup,
+        wallHeight: WALL_HEIGHT, wallThick: WALL_THICK,
+        sun: atmosphere.sun, renderer: renderer
+      });
+    }
 
-      // Each wall is shared by two cells, so only build each one once:
-      // every cell's top + left wall, plus the far right and bottom edges.
-      for (let r = 0; r < ROWS; r++) {
-        for (let c = 0; c < COLS; c++) {
-          const cell = grid[r][c];
-          if (cell.top)                      addWall(wallGeoX, c + 0.5, r);
-          if (cell.left)                     addWall(wallGeoZ, c,       r + 0.5);
-          if (r === ROWS - 1 && cell.bottom) addWall(wallGeoX, c + 0.5, r + 1);
-          if (c === COLS - 1 && cell.right)  addWall(wallGeoZ, c + 1,   r + 0.5);
-        }
+    // Characters: rigged 3D models (see characters.js), one per player,
+    // including us (we can see ourselves in third person).
+    // avatar = { char, name, speed, px, py }
+    function makeAvatar(characterName) {
+      const char = new Character(characterName);
+      scene.add(char.root);
+      return { char: char, name: characterName, speed: 0, px: null, py: null };
+    }
+
+    function removeAvatar(avatar) {
+      avatar.char.dispose();                         // free GPU memory
+      removeLabel(avatar);
+    }
+
+    // Move an avatar to a player's position and pick its animation.
+    // We work out its speed from how far it moved since the last frame.
+    function placeAvatar(avatar, p, id, dt, sliding) {
+      if (avatar.px !== null && dt > 0) {
+        const instant = Math.hypot(p.x - avatar.px, p.y - avatar.py) / dt;
+        avatar.speed += (instant - avatar.speed) * Math.min(1, dt * 10);   // smoothed, so it doesn't flicker
       }
+      avatar.px = p.x;
+      avatar.py = p.y;
+      const frozen = frozenIds.has(id);
+      avatar.char.place(p.x, p.y, p.z || 0, p.angle);
+      avatar.char.setTeamColor(frozen ? FROZEN_COLOR : (ROLE_COLORS[roles[id]] || "#888"));
+      avatar.char.setFrozen(frozen);
+      avatar.char.setState(chooseAnimation({
+        speed: avatar.speed, z: p.z || 0, sliding: sliding, stunned: isStunned(id)
+      }), avatar.speed);
+      avatar.char.update(dt);
     }
 
-    // Characters: a ball with a small "nose" cone pointing the way they face.
-    // Used for other players AND for us (we can see ourselves in third person).
-    const ballGeo = new THREE.SphereGeometry(player.radius, 20, 14);
-    const noseGeo = new THREE.ConeGeometry(player.radius * 0.35, player.radius * 0.8, 10);
-
-    function makeAvatar() {
-      const material = new THREE.MeshLambertMaterial();
-      const group = new THREE.Group();               // ball + nose move together
-      group.add(new THREE.Mesh(ballGeo, material));
-      const nose = new THREE.Mesh(noseGeo, material);
-      nose.rotation.z = -Math.PI / 2;                // cones point up; turn it to point along +x
-      nose.position.x = player.radius * 1.1;         // stick out of the front of the ball
-      group.add(nose);
-      scene.add(group);
-      return { group: group, material: material };
-    }
-
-    // Put an avatar at a player's position, facing their direction, in their colour
-    function placeAvatar(avatar, p, color) {
-      avatar.group.position.set(p.x, player.radius + (p.z || 0), p.y);   // on the floor, or up in a jump
-      avatar.group.rotation.y = -p.angle;                    // our angle -> Three.js turn
-      avatar.material.color.set(color);
-    }
-
-    const myAvatar = makeAvatar();
+    let myAvatar = null;
     const otherAvatars = {};                         // id -> avatar
+    let lastSync = performance.now();
 
     function syncPlayers3D() {
-      placeAvatar(myAvatar, player, colorFor(socket.id));
-      if (isSliding()) {                             // squash down low while sliding
-        myAvatar.group.scale.set(1.15, 0.55, 1.15);
-        myAvatar.group.position.y = player.radius * 0.55 + player.z;
-      } else {
-        myAvatar.group.scale.set(1, 1, 1);
+      const now = performance.now();
+      const dt = Math.min((now - lastSync) / 1000, 0.1);
+      lastSync = now;
+
+      // Our own character (rebuilt if we picked a different one)
+      const mine = characters[socket.id];
+      if (mine && (!myAvatar || myAvatar.name !== mine)) {
+        if (myAvatar) removeAvatar(myAvatar);
+        myAvatar = makeAvatar(mine);
       }
+      if (myAvatar) placeAvatar(myAvatar, player, socket.id, dt, isSliding());
+
       for (const id in others) {
-        if (!otherAvatars[id]) otherAvatars[id] = makeAvatar();
+        const want = characters[id];
+        if (otherAvatars[id] && otherAvatars[id].name !== want) {
+          removeAvatar(otherAvatars[id]);
+          delete otherAvatars[id];
+        }
+        if (!otherAvatars[id]) otherAvatars[id] = makeAvatar(want);
         const avatar = otherAvatars[id];
-        placeAvatar(avatar, others[id], colorFor(id));
+        placeAvatar(avatar, others[id], id, dt, false);
 
         // Name tag above TEAMMATES only (opponents stay anonymous)
         const isTeammate = roles[id] === roles[socket.id];
@@ -932,15 +954,13 @@
         }
         if (avatar.label) {
           avatar.label.visible = isTeammate;
-          avatar.label.position.set(others[id].x, player.radius * 2 + (others[id].z || 0) + 0.12, others[id].y);
+          avatar.label.position.set(others[id].x, CHAR_HEIGHT + (others[id].z || 0) + 0.08, others[id].y);
         }
       }
       // Remove avatars of players who left
       for (const id in otherAvatars) {
         if (!others[id]) {
-          scene.remove(otherAvatars[id].group);
-          otherAvatars[id].material.dispose();       // free GPU memory
-          removeLabel(otherAvatars[id]);
+          removeAvatar(otherAvatars[id]);
           delete otherAvatars[id];
         }
       }
@@ -966,7 +986,8 @@
         map: new THREE.CanvasTexture(c),
         transparent: true,
         depthTest: false,   // drawn on top: you can see where teammates are, even behind walls
-        fog: false          // and the fog doesn't hide their names
+        fog: false,         // and the fog doesn't hide their names
+        toneMapped: false   // keep the exact team colour
       });
       const sprite = new THREE.Sprite(material);
       sprite.scale.set(0.6, 0.15, 1);                // 4:1, like the canvas
@@ -988,7 +1009,7 @@
     const gemGeo = new THREE.OctahedronGeometry(0.12);
     function makePowerMesh(w) {
       // MeshBasicMaterial ignores lighting, so the gems look like they glow
-      const mesh = new THREE.Mesh(gemGeo, new THREE.MeshBasicMaterial({ color: POWER_INFO[w.type].color }));
+      const mesh = new THREE.Mesh(gemGeo, new THREE.MeshBasicMaterial({ color: POWER_INFO[w.type].color, toneMapped: false }));
       mesh.position.set(w.x, 0.25, w.y);
       scene.add(mesh);
       return mesh;
@@ -1028,6 +1049,72 @@
         }
       }
     }
+
+    // ---- Character picker (lobby) ----
+    // A second, tiny 3D scene with its own renderer, just for the preview.
+    // Your pick is saved in localStorage, so it's remembered next time.
+    let myCharacter = localStorage.getItem("character") || "";
+    let characterList = [];
+    const PREVIEW_W = 170, PREVIEW_H = 210;
+    const previewRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });   // alpha: see-through background
+    previewRenderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    previewRenderer.setSize(PREVIEW_W, PREVIEW_H);
+    previewRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+    document.getElementById("charPreview").appendChild(previewRenderer.domElement);
+
+    const previewScene = new THREE.Scene();
+    previewScene.add(new THREE.HemisphereLight(0xffffff, 0x444033, 1.6));
+    const previewKey = new THREE.DirectionalLight(0xffe6c0, 2.2);
+    previewKey.position.set(1, 2, 2);
+    previewScene.add(previewKey);
+    const previewCamera = new THREE.PerspectiveCamera(30, PREVIEW_W / PREVIEW_H, 0.01, 10);
+    previewCamera.position.set(0, 0.2, 0.75);
+    previewCamera.lookAt(0, 0.15, 0);
+
+    let previewChar = null;
+    function showCharacter(name) {
+      myCharacter = name;
+      localStorage.setItem("character", name);
+      document.getElementById("charName").textContent = name;
+      if (previewChar) previewChar.dispose();
+      const c = new Character(name);
+      c.ring.visible = false;
+      previewScene.add(c.root);
+      c.ready.then(function () { c.playOnce("Wave"); });   // say hi when picked
+      previewChar = c;
+    }
+    function stepCharacter(direction) {
+      const n = characterList.length;
+      if (n === 0) return;
+      const i = characterList.indexOf(myCharacter);
+      showCharacter(characterList[(i + direction + n) % n]);   // wraps round at both ends
+    }
+    document.getElementById("charPrev").onclick = function () { stepCharacter(-1); };
+    document.getElementById("charNext").onclick = function () { stepCharacter(1); };
+
+    getCharacterList().then(function (list) {
+      characterList = list;
+      if (list.length === 0) {                     // no models on the server: hide the picker
+        document.getElementById("charPicker").classList.add("hidden");
+        return;
+      }
+      showCharacter(list.includes(myCharacter) ? myCharacter : list[0]);
+    });
+
+    let previewLast = performance.now();
+    function previewLoop(now) {
+      requestAnimationFrame(previewLoop);
+      const dt = Math.min((now - previewLast) / 1000, 0.1);
+      previewLast = now;
+      if (lobby.classList.contains("hidden")) return;   // only draw while the lobby is showing
+      if (previewChar) {
+        // face the camera, turning gently from side to side
+        previewChar.root.rotation.y = -Math.PI / 2 + Math.sin(now / 1500) * 0.6;
+        previewChar.update(dt);
+      }
+      previewRenderer.render(previewScene, previewCamera);
+    }
+    requestAnimationFrame(previewLoop);
 
     // ---- Mouse look (Pointer Lock API) ----
     // Clicking the 3D view "locks" the mouse: the cursor disappears and we get
@@ -1113,6 +1200,7 @@
       placeCamera();
       syncPlayers3D();
       animatePowers3D();
+      atmosphere.update(camera, performance.now() / 1000);
       renderer.render(scene, camera);
     }
 
