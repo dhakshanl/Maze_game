@@ -2,6 +2,13 @@
 <html>
 <head>
   <title>Maze Chase</title>
+  <!-- Without this, phones pretend to be a ~980px desktop screen and shrink everything -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <!-- "Add to Home Screen" opens the game fullscreen, with no browser bars (works on iPhone too) -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/manifest.json">
   <style>
     body { background: #222; color: #eee; font-family: sans-serif;
            display: flex; flex-direction: column; align-items: center; padding-top: 40px; }
@@ -43,6 +50,47 @@
               text-align: center; }
     #frozenNote { color: #8df; font-weight: bold; }
     #powerNote b { padding: 1px 6px; border-radius: 4px; color: #111; }
+    /* ---- Touch controls (only shown on touch screens) ---- */
+    #touchControls { position: absolute; inset: 0; pointer-events: none; }   /* clicks pass through... */
+    #touchControls > * { pointer-events: auto; }                             /* ...except on the controls */
+    #joystick { position: absolute; left: 24px; bottom: 24px; width: 120px; height: 120px;
+                border-radius: 50%; background: rgba(255, 255, 255, 0.12);
+                border: 2px solid rgba(255, 255, 255, 0.35); }
+    #joyKnob { position: absolute; left: 35px; top: 35px; width: 50px; height: 50px; border-radius: 50%;
+               background: rgba(255, 255, 255, 0.55); }
+    .touchBtn { position: absolute; width: 72px; height: 72px; border-radius: 50%;
+                border: 2px solid rgba(255, 255, 255, 0.5); background: rgba(255, 255, 255, 0.18);
+                color: #fff; font-size: 14px; font-weight: bold; }
+    .touchBtn:active { background: rgba(255, 255, 255, 0.4); }
+    #jumpBtn  { right: 24px;  bottom: 24px; }
+    #powerBtn { right: 108px; bottom: 50px; }
+    #slideBtn { right: 24px;  bottom: 108px; }
+    #fullscreenBtn { margin-right: 8px; padding: 2px 8px; font-size: 13px; }
+    #iphoneTip { color: #fd5; font-size: 14px; line-height: 1.4; }
+    .touchBtn.cooling { opacity: 0.35; }   /* dimmed while on cooldown */
+    #gameArea { touch-action: none; }   /* stop the browser scrolling/zooming while we play */
+
+    /* Player list: sits just outside the right edge of the game view */
+    #playerPanel { position: absolute; top: 0; left: calc(100% + 12px); width: 190px;
+                   padding: 10px 12px; border-radius: 8px; background: #2c2c2c; font-size: 14px; }
+    #playerPanel h3 { margin: 6px 0 4px; font-size: 14px; }
+    #playerPanel .row { display: flex; justify-content: space-between; gap: 6px; padding: 2px 0; }
+    #playerPanel .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #playerPanel .state { white-space: nowrap; color: #bbb; }
+    #playerPanel .frozen { color: #9de8ff; }
+    #playerPanel .stunned { color: #ffd23f; }
+
+    /* On phones: less space around the game, smaller minimap */
+    @media (pointer: coarse) {
+      body { padding-top: 4px; }
+      #roomBar { margin-bottom: 4px; font-size: 13px; }
+      #game { width: 110px; height: 110px; }
+      /* No room beside the game on a phone: show the list small, over the top-right corner */
+      #playerPanel { left: auto; right: 6px; top: 6px; width: 140px; padding: 4px 8px; font-size: 11px;
+                     background: rgba(0, 0, 0, 0.5); }
+      #playerPanel h3 { font-size: 11px; margin: 2px 0; }
+    }
+
     #lookHint { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
                 padding: 6px 14px; border-radius: 6px; background: rgba(0, 0, 0, 0.6);
                 pointer-events: none; }   /* clicks go through to the 3D view */
@@ -59,6 +107,10 @@
       <button id="joinBtn">Join</button>
     </div>
     <div id="lobbyError"></div>
+    <div id="iphoneTip" class="hidden">
+      📱 iPhones don't let websites go fullscreen. For the full screen: tap Safari's
+      <b>Share</b> button → <b>Add to Home Screen</b>, then open Maze Chase from that icon.
+    </div>
   </div>
 
   <!-- Waiting room: shown after joining, until the host starts the round -->
@@ -82,15 +134,24 @@
 
   <!-- Game: shown while a round is being played -->
   <div id="roomBar" class="hidden">
+    <button id="fullscreenBtn" title="Fullscreen">⛶ Fullscreen</button>
     Room <span class="roomCode" id="roomCode"></span> · You are a <b id="myRole"></b>
     <span id="frozenNote" class="hidden"> · ❄ FROZEN: wait for a teammate to touch you!</span>
     · <span id="powerNote">Power: none</span>
+    · ⏱ <b id="timer">3:00</b>
   </div>
   <div id="gameArea" class="hidden">
     <div id="view3d"></div>                <!-- Three.js puts its 3D canvas in here -->
     <canvas id="game"></canvas>            <!-- minimap -->
     <div id="lookHint" class="hidden">🖱 Click to look around (Esc to release)</div>
+    <div id="touchControls" class="hidden">
+      <div id="joystick"><div id="joyKnob"></div></div>
+      <button id="powerBtn" class="touchBtn">Power</button>
+      <button id="jumpBtn" class="touchBtn">Jump</button>
+      <button id="slideBtn" class="touchBtn">Slide</button>
+    </div>
     <div id="banner" class="hidden"></div>
+    <div id="playerPanel"></div>          <!-- player list, beside the game -->
   </div>
 
   <!-- Import map: when the code says import "three", load it from our server -->
@@ -188,12 +249,9 @@
       }
     }
 
-    // ---- 5. UPDATE: the game rules ----
-    function update(dt) {
-      // Turning with arrow keys (the mouse turns too: see "Mouse look")
-      if (keys["arrowleft"])  player.angle -= TURN_SPEED * dt;
-      if (keys["arrowright"]) player.angle += TURN_SPEED * dt;
-
+    // Which way the player wants to move, from keys + joystick, as a world
+    // direction { dx, dy }. Its length is 0 (standing still) up to 1 (full speed).
+    function inputDirection() {
       // forward: +1 forward, -1 back (W/S or ↑/↓)
       // side:    +1 right,   -1 left (D/A = strafe)
       let forward = 0, side = 0;
@@ -201,19 +259,41 @@
       if (keys["arrowdown"] || keys["s"]) forward -= 1;
       if (keys["d"]) side += 1;
       if (keys["a"]) side -= 1;
+      // Touch joystick (phones): adds its own amount, from -1 to 1 in each direction
+      forward += touchMove.forward;
+      side += touchMove.side;
 
-      // Moving diagonally (W + D) shouldn't be faster than straight,
-      // so shrink the step when both are pressed.
+      // Never faster than full speed (e.g. W + D together), but a joystick
+      // pushed only halfway still walks at half speed.
       const len = Math.hypot(forward, side);
-      if (len > 0) {
+      if (len > 1) {
         forward /= len;
         side /= len;
-        // "right" is the facing direction turned 90°: (-sin, cos)
-        const dx = Math.cos(player.angle) * forward - Math.sin(player.angle) * side;
-        const dy = Math.sin(player.angle) * forward + Math.cos(player.angle) * side;
-        const speed = sprintUntil > performance.now() ? MOVE_SPEED * SPRINT_MULTIPLIER : MOVE_SPEED;
-        player.x += dx * speed * dt;
-        player.y += dy * speed * dt;
+      }
+      // "right" is the facing direction turned 90°: (-sin, cos)
+      return {
+        dx: Math.cos(player.angle) * forward - Math.sin(player.angle) * side,
+        dy: Math.sin(player.angle) * forward + Math.cos(player.angle) * side
+      };
+    }
+
+    // ---- 5. UPDATE: the game rules ----
+    function update(dt) {
+      // Turning with arrow keys (the mouse turns too: see "Mouse look")
+      if (keys["arrowleft"])  player.angle -= TURN_SPEED * dt;
+      if (keys["arrowright"]) player.angle += TURN_SPEED * dt;
+
+      let speed = sprintUntil > performance.now() ? MOVE_SPEED * SPRINT_MULTIPLIER : MOVE_SPEED;
+
+      if (isSliding()) {
+        // Sliding: locked into the direction we started in, at double speed
+        speed *= SLIDE_MULTIPLIER;
+        player.x += slideDir.dx * speed * dt;
+        player.y += slideDir.dy * speed * dt;
+      } else {
+        const dir = inputDirection();
+        player.x += dir.dx * speed * dt;
+        player.y += dir.dy * speed * dt;
       }
 
       resolveCollisions(player);
@@ -265,14 +345,89 @@
     const codeInput  = document.getElementById("codeInput");
     const roomBar    = document.getElementById("roomBar");
 
+    // Before sending anything, make sure we can actually reach the server.
+    // (Otherwise the message is queued silently and nothing seems to happen.)
+    function checkConnected() {
+      if (socket.connected) return true;
+      lobbyError.textContent = "Can't reach the game server. Check that the host's server is running " +
+        "and that you're on the same Wi-Fi or hotspot as the host.";
+      return false;
+    }
+
     document.getElementById("createBtn").onclick = function () {
       lobbyError.textContent = "";
+      if (!checkConnected()) return;
+      goFullscreen();
       socket.emit("create", { name: nameInput.value });
     };
     document.getElementById("joinBtn").onclick = function () {
       lobbyError.textContent = "";
+      if (!codeInput.value.trim()) {
+        lobbyError.textContent = "Type the 4-letter room code first.";
+        return;
+      }
+      if (!checkConnected()) return;
+      goFullscreen();
       socket.emit("join", { roomCode: codeInput.value, name: nameInput.value });
     };
+
+    // Connection status: tell the player straight away if the server can't be reached
+    socket.on("connect_error", function () {
+      lobbyError.textContent = "Can't reach the game server. Check the host's server is running " +
+        "and you're on the same Wi-Fi or hotspot.";
+    });
+    socket.on("connect", function () {
+      if (lobbyError.textContent.startsWith("Can't reach")) lobbyError.textContent = "";
+    });
+
+    // ---- Fullscreen (phones) ----
+    // Browsers only allow fullscreen right after a tap, so we ask for it when
+    // you press Create / Join / Start, or the ⛶ button. Then we try to lock the
+    // screen sideways (works on Android; iPhones ignore both: see the README).
+    // Browsers have two spellings: the standard one, and Safari's older
+    // "webkit" one (iPads and older Macs). Try both.
+    function isFullscreen() {
+      return !!(document.fullscreenElement || document.webkitFullscreenElement);
+    }
+    function canFullscreen() {
+      const el = document.documentElement;
+      return !!(el.requestFullscreen || el.webkitRequestFullscreen);
+    }
+    // iPhones never allow web pages to go fullscreen. "Standalone" means the
+    // game was opened from a Home Screen icon, which already has no browser bars.
+    const isIPhone = /iPhone|iPod/.test(navigator.userAgent);
+    const isStandalone = window.navigator.standalone === true ||
+                         window.matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches;
+
+    function goFullscreen() {
+      if (isFullscreen() || isStandalone) return;
+      if (!canFullscreen()) {
+        if (isIPhone) document.getElementById("iphoneTip").classList.remove("hidden");
+        return;
+      }
+      const el = document.documentElement;
+      const request = el.requestFullscreen
+        ? el.requestFullscreen({ navigationUI: "hide" })
+        : el.webkitRequestFullscreen();
+      Promise.resolve(request)                        // the webkit version doesn't return a promise
+        .then(function () {
+          // On phones, also turn the screen sideways (Android only; others ignore it)
+          if (window.matchMedia("(pointer: coarse)").matches && screen.orientation && screen.orientation.lock) {
+            screen.orientation.lock("landscape").catch(function () {});
+          }
+        })
+        .catch(function () {});                       // refused: just carry on
+    }
+
+    // Show the ⛶ button only when it would do something
+    function updateFullscreenButton() {
+      document.getElementById("fullscreenBtn").classList.toggle("hidden", isFullscreen() || isStandalone || !canFullscreen());
+    }
+    document.addEventListener("fullscreenchange", function () { updateFullscreenButton(); resize3D(); });
+    document.addEventListener("webkitfullscreenchange", function () { updateFullscreenButton(); resize3D(); });
+    updateFullscreenButton();
+    // iPhone in Safari (not from the Home Screen): show the tip straight away in the lobby
+    if (isIPhone && !isStandalone) document.getElementById("iphoneTip").classList.remove("hidden");
     codeInput.addEventListener("keydown", function (e) {
       if (e.key === "Enter") document.getElementById("joinBtn").click();
     });
@@ -296,12 +451,16 @@
     }
 
     let roles = {};        // every player's role, by id: "catcher" | "runner"
+    let names = {};        // every player's name, by id
+    let roomPlayers = [];  // [{ id, name, role }] from the latest roomInfo
+    let roomHostId = null;
+    let roundPlayerIds = new Set();   // who is playing in the current round
     let inRound = false;   // are WE playing in the current round?
 
     // Pick a team / start the round (the server checks these are allowed)
     document.getElementById("beCatcherBtn").onclick = function () { socket.emit("chooseRole", "catcher"); };
     document.getElementById("beRunnerBtn").onclick  = function () { socket.emit("chooseRole", "runner");  };
-    startBtn.onclick = function () { socket.emit("start"); };
+    startBtn.onclick = function () { goFullscreen(); socket.emit("start"); };
 
     // Fill one team's list with names (textContent, never innerHTML: names come from other players)
     function fillTeam(listId, players, hostId) {
@@ -319,7 +478,13 @@
     // or the round starts or ends.
     socket.on("roomInfo", function (info) {
       roles = {};
-      for (const p of info.players) roles[p.id] = p.role;
+      names = {};
+      for (const p of info.players) {
+        roles[p.id] = p.role;
+        names[p.id] = p.name;
+      }
+      roomPlayers = info.players;
+      roomHostId = info.hostId;
 
       const catchers = info.players.filter(function (p) { return p.role === "catcher"; });
       const runners  = info.players.filter(function (p) { return p.role === "runner"; });
@@ -350,7 +515,59 @@
 
     // The host started the round: get the maze and our starting spot
     let started = false;
+    // ---- Player list beside the game: everyone, by team, with their state ----
+    // Rebuilt a few times a second (not every frame: no need, and it's cheaper).
+    let lastPanelUpdate = 0;
+    function updatePlayerPanel() {
+      const now = performance.now();
+      if (now - lastPanelUpdate < 250) return;
+      lastPanelUpdate = now;
+
+      const panel = document.getElementById("playerPanel");
+      panel.textContent = "";
+      for (const team of ["catcher", "runner"]) {
+        const h = document.createElement("h3");
+        h.textContent = team === "catcher" ? "Catchers" : "Runners";
+        h.style.color = team === "catcher" ? "#f66" : "#6af";
+        panel.appendChild(h);
+
+        for (const p of roomPlayers) {
+          if (p.role !== team) continue;
+          let state = "🏃 free", cls = "";
+          if (!roundPlayerIds.has(p.id))      { state = "⏳ waiting"; }
+          else if (frozenIds.has(p.id))       { state = "❄ frozen";  cls = "frozen"; }
+          else if (isStunned(p.id))           { state = "⚡ stunned"; cls = "stunned"; }
+          else if (team === "catcher")        { state = "🔎 hunting"; }
+
+          const row = document.createElement("div");
+          row.className = "row";
+          const nameEl = document.createElement("span");
+          nameEl.className = "name";
+          // textContent, never innerHTML: names are typed by other players
+          nameEl.textContent = p.name + (p.id === roomHostId ? " ★" : "") + (p.id === socket.id ? " (you)" : "");
+          if (p.id === socket.id) nameEl.style.fontWeight = "bold";
+          const stateEl = document.createElement("span");
+          stateEl.className = "state " + cls;
+          stateEl.textContent = state;
+          row.appendChild(nameEl);
+          row.appendChild(stateEl);
+          panel.appendChild(row);
+        }
+      }
+    }
+
+    // Round timer: the server says how long the round lasts; we count down locally
+    let roundEndsAt = 0;          // performance.now() time when the round ends
+    function updateTimer() {
+      const left = Math.max(0, Math.ceil((roundEndsAt - performance.now()) / 1000));
+      const el = document.getElementById("timer");
+      el.textContent = Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
+      el.style.color = left <= 30 ? "#f66" : "";    // red for the last 30 seconds
+    }
+
     socket.on("roundStart", function (data) {
+      roundEndsAt = performance.now() + (data.timeLeftMs || 0);
+      roundPlayerIds = new Set(Object.keys(data.spawns));
       const spawn = data.spawns[socket.id];
       if (!spawn) return;                 // we're not in this round
 
@@ -423,7 +640,7 @@
         b.textContent = POWER_INFO[heldPower].name;
         b.style.background = POWER_INFO[heldPower].color;
         note.appendChild(b);
-        note.appendChild(document.createTextNode(" (E to use)"));
+        note.appendChild(document.createTextNode(isTouchDevice ? " (Power button)" : " (click or E)"));
       } else {
         note.appendChild(document.createTextNode("none"));
       }
@@ -431,6 +648,13 @@
       if (sprintUntil > now) note.appendChild(document.createTextNode(" · 🏃 Sprint " + Math.ceil((sprintUntil - now) / 1000) + "s"));
       if (radarUntil > now)  note.appendChild(document.createTextNode(" · 📡 Radar " + Math.ceil((radarUntil - now) / 1000) + "s"));
       if (isStunned(socket.id)) note.appendChild(document.createTextNode(" · ⚡ STUNNED"));
+
+      // Slide status: ready, or seconds until it's ready again
+      const slideLeft = Math.ceil((SLIDE_COOLDOWN_MS - (now - lastSlideAt)) / 1000);
+      note.appendChild(document.createTextNode(slideReady()
+        ? " · Slide ready (" + (isTouchDevice ? "button" : "C") + ")"
+        : " · Slide in " + slideLeft + "s"));
+      document.getElementById("slideBtn").classList.toggle("cooling", !slideReady());
     }
 
     socket.on("powerSpawned", function (w) {
@@ -459,7 +683,7 @@
 
     // Someone fired a freeze shot: draw the bolt, and stun whoever it hit
     socket.on("shot", function (s) {
-      showBolt(s.x1, s.y1, s.x2, s.y2);
+      showBlast(s.x, s.y, s.angle);
       if (s.hitId) {
         stunnedUntil[s.hitId] = performance.now() + s.stunMs;
         if (others[s.hitId]) others[s.hitId].tz = 0;
@@ -566,6 +790,8 @@
     function draw() {
       drawMinimap();
       updatePowerNote();
+      updateTimer();
+      updatePlayerPanel();
       render3D();
     }
 
@@ -603,8 +829,17 @@
 
     // Size the 3D view to fit the window (16:9, up to 960 wide)
     function resize3D() {
-      const w = Math.min(window.innerWidth - 32, 960);
-      const h = Math.round(w * 9 / 16);
+      let w, h;
+      if (window.matchMedia("(pointer: coarse)").matches) {
+        // Phones: fill the whole screen under the top bar
+        w = window.innerWidth;
+        h = window.innerHeight - 30;
+      } else {
+        // Computers: as big as fits (16:9), leaving room for the top bar and the
+        // player list on the right. Fullscreen makes the window bigger, so the view grows.
+        w = Math.max(320, Math.min(window.innerWidth - 32 - 2 * 214, (window.innerHeight - 70) * 16 / 9));
+        h = Math.round(w * 9 / 16);
+      }
       renderer.setSize(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
@@ -677,18 +912,76 @@
 
     function syncPlayers3D() {
       placeAvatar(myAvatar, player, colorFor(socket.id));
+      if (isSliding()) {                             // squash down low while sliding
+        myAvatar.group.scale.set(1.15, 0.55, 1.15);
+        myAvatar.group.position.y = player.radius * 0.55 + player.z;
+      } else {
+        myAvatar.group.scale.set(1, 1, 1);
+      }
       for (const id in others) {
         if (!otherAvatars[id]) otherAvatars[id] = makeAvatar();
-        placeAvatar(otherAvatars[id], others[id], colorFor(id));
+        const avatar = otherAvatars[id];
+        placeAvatar(avatar, others[id], colorFor(id));
+
+        // Name tag above TEAMMATES only (opponents stay anonymous)
+        const isTeammate = roles[id] === roles[socket.id];
+        if (isTeammate && names[id] && avatar.labelText !== names[id]) {
+          removeLabel(avatar);
+          avatar.label = makeNameLabel(names[id], ROLE_COLORS[roles[id]]);
+          avatar.labelText = names[id];
+        }
+        if (avatar.label) {
+          avatar.label.visible = isTeammate;
+          avatar.label.position.set(others[id].x, player.radius * 2 + (others[id].z || 0) + 0.12, others[id].y);
+        }
       }
       // Remove avatars of players who left
       for (const id in otherAvatars) {
         if (!others[id]) {
           scene.remove(otherAvatars[id].group);
           otherAvatars[id].material.dispose();       // free GPU memory
+          removeLabel(otherAvatars[id]);
           delete otherAvatars[id];
         }
       }
+    }
+
+    // A name tag: text drawn onto a small 2D canvas, used as the picture on a
+    // Sprite (a flat image that always turns to face the camera).
+    function makeNameLabel(text, color) {
+      const c = document.createElement("canvas");
+      c.width = 256;
+      c.height = 64;
+      const g = c.getContext("2d");
+      g.font = "bold 36px sans-serif";
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.lineWidth = 6;
+      g.strokeStyle = "rgba(0, 0, 0, 0.8)";          // dark outline so it reads on any background
+      g.strokeText(text, 128, 32);
+      g.fillStyle = color;
+      g.fillText(text, 128, 32);
+
+      const material = new THREE.SpriteMaterial({
+        map: new THREE.CanvasTexture(c),
+        transparent: true,
+        depthTest: false,   // drawn on top: you can see where teammates are, even behind walls
+        fog: false          // and the fog doesn't hide their names
+      });
+      const sprite = new THREE.Sprite(material);
+      sprite.scale.set(0.6, 0.15, 1);                // 4:1, like the canvas
+      sprite.renderOrder = 999;                      // draw after everything else
+      scene.add(sprite);
+      return sprite;
+    }
+
+    function removeLabel(avatar) {
+      if (!avatar.label) return;
+      scene.remove(avatar.label);
+      avatar.label.material.map.dispose();
+      avatar.label.material.dispose();
+      avatar.label = null;
+      avatar.labelText = null;
     }
 
     // ---- Power-ups in 3D: spinning, bobbing gems; and freeze-shot bolts ----
@@ -701,15 +994,20 @@
       return mesh;
     }
 
-    const bolts = [];            // { line, until }
-    function showBolt(x1, y1, x2, y2) {
-      const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(x1, player.radius, y1),     // at body height
-        new THREE.Vector3(x2, player.radius, y2)
-      ]);
-      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: POWER_INFO.freeze.color }));
-      scene.add(line);
-      bolts.push({ line: line, until: performance.now() + 300 });   // visible for 0.3 s
+    // Freeze blast: a see-through blue cube that flashes in the 1x1 cell of
+    // space in front of the shooter (the same area the server checks for hits)
+    const BLAST_MS = 350;
+    const blastGeo = new THREE.BoxGeometry(1, 0.4, 1);
+    const bolts = [];            // { mesh, until }
+    function showBlast(x, y, angle) {
+      const material = new THREE.MeshBasicMaterial({
+        color: POWER_INFO.freeze.color, transparent: true, opacity: 0.45, depthWrite: false
+      });
+      const mesh = new THREE.Mesh(blastGeo, material);
+      mesh.position.set(x + Math.cos(angle) * 0.5, 0.2, y + Math.sin(angle) * 0.5);   // centred half a cell ahead
+      mesh.rotation.y = -angle;                       // line it up with the shooter's facing
+      scene.add(mesh);
+      bolts.push({ mesh: mesh, until: performance.now() + BLAST_MS });
     }
 
     function animatePowers3D() {
@@ -719,12 +1017,14 @@
         mesh.rotation.y = t * 2;                         // spin
         mesh.position.y = 0.25 + Math.sin(t * 3) * 0.04; // bob up and down
       }
-      for (let i = bolts.length - 1; i >= 0; i--) {      // remove bolts that have faded
-        if (performance.now() > bolts[i].until) {
-          scene.remove(bolts[i].line);
-          bolts[i].line.geometry.dispose();
-          bolts[i].line.material.dispose();
+      for (let i = bolts.length - 1; i >= 0; i--) {      // fade blasts out, then remove them
+        const left = bolts[i].until - performance.now();
+        if (left <= 0) {
+          scene.remove(bolts[i].mesh);
+          bolts[i].mesh.material.dispose();
           bolts.splice(i, 1);
+        } else {
+          bolts[i].mesh.material.opacity = 0.45 * left / BLAST_MS;
         }
       }
     }
@@ -737,12 +1037,18 @@
     const lookHint = document.getElementById("lookHint");
 
     view3d.addEventListener("click", function () {
-      if (inRound) renderer.domElement.requestPointerLock();
+      if (inRound && !isTouchDevice) renderer.domElement.requestPointerLock();   // phones look by dragging
     });
 
     function mouseLocked() {
       return document.pointerLockElement === renderer.domElement;
     }
+
+    // Left-click = use the power we're holding. (The first click only captures
+    // the mouse; once it's captured, clicks use powers.)
+    document.addEventListener("mousedown", function (e) {
+      if (e.button === 0 && mouseLocked() && inRound && heldPower) socket.emit("usePower");
+    });
 
     document.addEventListener("mousemove", function (e) {
       if (!mouseLocked() || !inRound) return;
@@ -753,7 +1059,7 @@
 
     // Show "click to look around" whenever we're playing without the mouse locked
     function updateLookHint() {
-      lookHint.classList.toggle("hidden", !inRound || mouseLocked());
+      lookHint.classList.toggle("hidden", !inRound || mouseLocked() || isTouchDevice);
     }
     document.addEventListener("pointerlockchange", updateLookHint);
 
@@ -764,6 +1070,7 @@
     const CAM_BASE_ELEVATION = 0.35;   // radians above horizontal when pitch is 0
     const CAM_TARGET_HEIGHT = 0.2;     // the point on our character the camera aims at
     const raycaster = new THREE.Raycaster();
+    const camBody = { x: 0, y: 0, radius: 0.1 };   // walls are 0.05 thick each side, so this keeps the lens 0.05 clear
     const camTarget = new THREE.Vector3();
     const camDir = new THREE.Vector3();
 
@@ -785,6 +1092,16 @@
       const dist = hits.length > 0 ? Math.max(0.05, hits[0].distance - 0.04) : CAM_DISTANCE;
 
       camera.position.copy(camTarget).addScaledVector(camDir, dist);
+
+      // The camera is a tiny "body" too: the single ray above only checks the
+      // line straight back from us, so at sharp angles the edges of the camera's
+      // view could poke into a wall and see through it. Push the camera out of
+      // any wall it's too close to, exactly like player collisions.
+      camBody.x = camera.position.x;
+      camBody.y = camera.position.z;                 // 3D z = our 2D y
+      resolveCollisions(camBody);
+      camera.position.x = camBody.x;
+      camera.position.z = camBody.y;
       // Look slightly ahead of the character, so you see where you're going
       camera.lookAt(player.x + Math.cos(player.angle) * 0.3,
                     CAM_TARGET_HEIGHT + 0.05,
@@ -808,10 +1125,9 @@
     const JUMP_COOLDOWN_MS = 1500;   // from take-off: about half a second on the ground between jumps
     let lastJumpAt = -Infinity;
 
-    window.addEventListener("keydown", function (e) {
-      if (e.code !== "Space" || !inRound) return;
-      e.preventDefault();                       // Space would otherwise scroll the page
-      if (e.repeat) return;                     // holding Space doesn't auto-jump
+    // Jump if we're allowed to (on the ground, not frozen/stunned, cooldown over)
+    function tryJump() {
+      if (!inRound) return;
       const now = performance.now();
       const onGround = player.z === 0;
       const canAct = !frozenIds.has(socket.id) && !isStunned(socket.id);
@@ -819,6 +1135,150 @@
         player.vz = JUMP_SPEED;
         lastJumpAt = now;
       }
+    }
+
+    window.addEventListener("keydown", function (e) {
+      if (e.code !== "Space" || !inRound) return;
+      e.preventDefault();                       // Space would otherwise scroll the page
+      if (!e.repeat) tryJump();                 // holding Space doesn't auto-jump
+    });
+
+    // ---- Sliding ----
+    // A short burst at double speed. The direction is locked when the slide
+    // starts (you commit to it), so aim it before you press.
+    const SLIDE_MULTIPLIER = 2;
+    const SLIDE_MS = 600;            // 0.6 s at double speed ≈ 2.4 cells
+    const SLIDE_COOLDOWN_MS = 2000;  // from the start of one slide to the next
+    let slideUntil = 0;
+    let lastSlideAt = -Infinity;
+    let slideDir = { dx: 0, dy: 0 };
+
+    function isSliding() {
+      return performance.now() < slideUntil;
+    }
+
+    function slideReady() {
+      return performance.now() - lastSlideAt >= SLIDE_COOLDOWN_MS;
+    }
+
+    function trySlide() {
+      if (!inRound || player.z !== 0 || !slideReady()) return;      // only from the ground
+      if (frozenIds.has(socket.id) || isStunned(socket.id)) return;
+
+      // Slide the way we're moving; if standing still, the way we're facing
+      let dir = inputDirection();
+      let len = Math.hypot(dir.dx, dir.dy);
+      if (len < 0.1) {
+        dir = { dx: Math.cos(player.angle), dy: Math.sin(player.angle) };
+        len = 1;
+      }
+      slideDir = { dx: dir.dx / len, dy: dir.dy / len };   // full length: slides are always full power
+      lastSlideAt = performance.now();
+      slideUntil = lastSlideAt + SLIDE_MS;
+    }
+
+    window.addEventListener("keydown", function (e) {
+      if (e.code === "KeyC" && !e.repeat) trySlide();
+    });
+
+    // ---- Touch controls (phones and tablets) ----
+    // Left thumb: joystick to walk. Right thumb: drag anywhere on the right half
+    // to look around. Buttons: Jump and Power. Each finger is tracked by its own
+    // touch "identifier", so you can walk and look at the same time.
+    // "coarse pointer" = the main input is a finger (phones/tablets), not a mouse.
+    // (Touchscreen laptops still count as mouse devices, so they keep mouse controls.)
+    const isTouchDevice = window.matchMedia("(pointer: coarse)").matches;
+    const touchMove = { forward: 0, side: 0 };    // read by update()
+    const TOUCH_LOOK_SENSITIVITY = 0.006;         // radians per pixel dragged
+    const JOY_RADIUS = 45;                        // how far (px) the knob can move from the centre
+
+    const touchControls = document.getElementById("touchControls");
+    const joystick = document.getElementById("joystick");
+    const joyKnob = document.getElementById("joyKnob");
+    let joyTouchId = null;
+    let lookTouch = null;                         // { id, x, y } of the finger that's looking
+
+    if (isTouchDevice) touchControls.classList.remove("hidden");
+
+    function setKnob(dx, dy) {
+      joyKnob.style.transform = "translate(" + dx + "px, " + dy + "px)";
+    }
+
+    function moveJoystick(touch) {
+      const rect = joystick.getBoundingClientRect();
+      let dx = touch.clientX - (rect.left + rect.width / 2);
+      let dy = touch.clientY - (rect.top + rect.height / 2);
+      const dist = Math.hypot(dx, dy);
+      if (dist > JOY_RADIUS) {                    // keep the knob inside the ring
+        dx = dx / dist * JOY_RADIUS;
+        dy = dy / dist * JOY_RADIUS;
+      }
+      setKnob(dx, dy);
+      touchMove.side = dx / JOY_RADIUS;           // right = +1
+      touchMove.forward = -dy / JOY_RADIUS;       // up on screen = forward
+    }
+
+    joystick.addEventListener("touchstart", function (e) {
+      e.preventDefault();
+      const t = e.changedTouches[0];
+      joyTouchId = t.identifier;
+      moveJoystick(t);
+    }, { passive: false });
+
+    // Anywhere else in the game area: a finger on the right half looks around
+    const gameAreaEl = document.getElementById("gameArea");
+    gameAreaEl.addEventListener("touchstart", function (e) {
+      if (!inRound) return;
+      for (const t of e.changedTouches) {
+        if (e.target.closest("#joystick, .touchBtn")) continue;
+        if (lookTouch === null && t.clientX > window.innerWidth / 2) {
+          lookTouch = { id: t.identifier, x: t.clientX, y: t.clientY };
+        }
+      }
+    }, { passive: true });
+
+    window.addEventListener("touchmove", function (e) {
+      for (const t of e.changedTouches) {
+        if (t.identifier === joyTouchId) moveJoystick(t);
+        if (lookTouch && t.identifier === lookTouch.id && inRound) {
+          player.angle += (t.clientX - lookTouch.x) * TOUCH_LOOK_SENSITIVITY;
+          player.pitch -= (t.clientY - lookTouch.y) * TOUCH_LOOK_SENSITIVITY;
+          player.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, player.pitch));
+          lookTouch.x = t.clientX;
+          lookTouch.y = t.clientY;
+        }
+      }
+      if (inRound) e.preventDefault();            // no scrolling or pull-to-refresh mid-game
+    }, { passive: false });
+
+    function endTouches(e) {
+      for (const t of e.changedTouches) {
+        if (t.identifier === joyTouchId) {        // let go of the joystick: stop walking
+          joyTouchId = null;
+          touchMove.forward = 0;
+          touchMove.side = 0;
+          setKnob(0, 0);
+        }
+        if (lookTouch && t.identifier === lookTouch.id) lookTouch = null;
+      }
+    }
+    window.addEventListener("touchend", endTouches);
+    window.addEventListener("touchcancel", endTouches);
+
+    function pressButton(el, action) {
+      el.addEventListener("touchstart", function (e) {
+        e.preventDefault();                       // don't also fire a fake mouse click
+        action();
+      }, { passive: false });
+      el.addEventListener("click", action);       // also works with a mouse, for testing
+    }
+    pressButton(document.getElementById("jumpBtn"), tryJump);
+    pressButton(document.getElementById("slideBtn"), trySlide);
+    // Fullscreen must come from a finished tap ("click"), not a finger touching down,
+    // or the browser refuses it. So this button uses a plain click handler.
+    document.getElementById("fullscreenBtn").addEventListener("click", goFullscreen);
+    pressButton(document.getElementById("powerBtn"), function () {
+      if (inRound && heldPower) socket.emit("usePower");
     });
 
     // Runs every frame, even when frozen, so a frozen player mid-air still lands

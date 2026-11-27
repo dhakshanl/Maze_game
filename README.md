@@ -14,8 +14,12 @@ A real-time multiplayer 3D maze game for the browser. **Catchers** hunt **runner
 - **Freeze tag.** A caught runner is frozen until a teammate touches them. A rescued runner gets 2 seconds of protection.
 - **Third-person 3D view** built with Three.js: fog that hides distant corridors, mouse look, and a camera that slides in close instead of clipping through walls.
 - **GPS-style minimap.** It rotates with you and is tilted back in 3D. It shows your teammates, never your opponents.
-- **Jumping.** A gravity-based jump arc. Catches and freeze shots check height, so a well-timed jump dodges them.
-- **Power-ups** spawn at random times and places: **Sprint**, **Freeze shot** (blocked by walls), and **Radar** (shows opponents to your whole team).
+- **Jumping and sliding.** A gravity-based jump arc: catches and freeze shots check height, so a well-timed jump dodges them. A slide gives a 2× speed burst in a committed direction.
+- **Round timer.** Runners win if anyone is still free after 3 minutes.
+- **Mobile support.** Touch joystick, drag-to-look and on-screen buttons. Any phone on the same Wi-Fi can join.
+- **Power-ups** spawn at random times and places: **Sprint**, **Freeze blast** (stuns the nearest opponent in the cell in front of you, blocked by walls), and **Radar** (shows opponents to your whole team).
+- **Wall-aware rules.** Catches, rescues and blasts use a line-of-sight check through the maze grid, so nothing works through walls. The camera has its own collision body so it can't see through them either.
+- **Team awareness.** Name tags float above teammates, and a live player list shows who's free, frozen or stunned.
 - **Smooth networking.** Client-side interpolation smooths other players' movement between network updates.
 
 ## Controls
@@ -27,7 +31,10 @@ A real-time multiplayer 3D maze game for the browser. **Catchers** hunt **runner
 | W / S | Move forward / back |
 | A / D | Strafe left / right |
 | Space | Jump |
-| E | Use the power-up you're holding |
+| C | Slide (2× speed burst, direction locked) |
+| Left click / E | Use the power-up you're holding |
+
+On phones and tablets, on-screen controls appear automatically: a joystick (left thumb), drag to look (right thumb), and Jump / Slide / Power buttons. On Android the game goes fullscreen and turns sideways when you join. iPhones don't allow web pages to go fullscreen, so use Safari's **Share → Add to Home Screen** and open the game from that icon instead.
 
 ## Running it
 

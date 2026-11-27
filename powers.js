@@ -1,20 +1,23 @@
 // powers.js: power-ups, run by the SERVER.
 // Spawning at random times/places, picking up, and using them.
 
+const { wallBetween } = require("./maze");
+
 const TYPES = ["sprint", "freeze", "radar"];
 
-const MAX_ON_MAP = 3;            // never more than this many lying around
-const FIRST_SPAWN_MS = [10000, 20000];   // first one appears 10-20 s into the round
-const NEXT_SPAWN_MS  = [20000, 40000];   // then one every 20-40 s
+const MAX_ON_MAP = 5;            // never more than this many lying around
+const FIRST_SPAWN_MS = [4000, 8000];     // first one appears 4-8 s into the round
+const NEXT_SPAWN_MS  = [8000, 16000];    // then one every 8-16 s
 const MIN_SPAWN_DIST = 3;        // cells away from every player, so nobody gets one for free
 const PICKUP_DIST = 0.35;        // how close you must walk to grab one
 
 const SPRINT_MS = 5000;          // sprint lasts 5 s (the page applies the +50% speed)
 const STUN_MS = 3000;            // freeze shot stuns for 3 s
 const RADAR_MS = 3000;           // radar shows opponents for 3 s
-const SHOT_RANGE = 8;            // cells
-const SHOT_HIT_DIST = 0.2;       // how close the bolt must pass to a player's centre
-const SHOT_DODGE_HEIGHT = 0.2;   // the bolt flies at body height: jump above this and it passes under you
+const SHOT_LENGTH = 1;           // the freeze blast fills a 1 x 1 cell cube in front of you
+const SHOT_WIDTH = 1;
+const PLAYER_RADIUS = 0.12;      // counts as inside if any part of the body is in the cube
+const SHOT_DODGE_HEIGHT = 0.2;   // the blast is at body height: jump above this and it passes under you
 
 let nextPowerId = 1;
 
@@ -80,46 +83,38 @@ function checkPickups(room, now) {
   return taken;
 }
 
-// Is there a wall between two neighbouring (or diagonal) cells?
-function blocked(maze, r1, c1, r2, c2) {
-  if (r1 === r2 && c1 === c2) return false;
-  if (r1 !== r2 && c1 !== c2) {
-    // Diagonal step (crossing exactly at a corner): there are two ways round
-    // the corner. It's blocked only if BOTH ways are blocked.
-    const wayA = blocked(maze, r1, c1, r1, c2) || blocked(maze, r1, c2, r2, c2);
-    const wayB = blocked(maze, r1, c1, r2, c1) || blocked(maze, r2, c1, r2, c2);
-    return wayA && wayB;
-  }
-  if (c2 === c1 + 1) return maze[r1][c1].right;
-  if (c2 === c1 - 1) return maze[r1][c1].left;
-  if (r2 === r1 + 1) return maze[r1][c1].bottom;
-  return maze[r1][c1].top;
-}
-
-// Fire a freeze bolt from the shooter, straight ahead, until it hits
-// a wall, an opponent, or runs out of range.
-// Returns { x1, y1, x2, y2, hitId } (hitId is null on a miss).
+// Freeze blast: hits the nearest opponent inside a 1-cell cube of space
+// directly in front of the shooter (not through walls, not if they jump over it).
+//
+//            ┌──────────┐  ← SHOT_LENGTH ahead
+//            │  hit box │
+//            │    ↑     │  SHOT_WIDTH wide
+//            └────●─────┘  ← shooter
+//
+// Returns { x, y, angle, hitId } (hitId is null on a miss).
 function fireShot(room, shooterId, shooter) {
-  const STEP = 0.05;
-  const dx = Math.cos(shooter.angle), dy = Math.sin(shooter.angle);
-  let x = shooter.x, y = shooter.y;
-  const rows = room.maze.length, cols = room.maze[0].length;
+  const fx = Math.cos(shooter.angle), fy = Math.sin(shooter.angle);   // forward
+  let best = null, bestAhead = Infinity;
 
-  for (let travelled = 0; travelled < SHOT_RANGE; travelled += STEP) {
-    const nx = x + dx * STEP, ny = y + dy * STEP;
-    const r1 = Math.floor(y), c1 = Math.floor(x), r2 = Math.floor(ny), c2 = Math.floor(nx);
-    if (r2 < 0 || r2 >= rows || c2 < 0 || c2 >= cols || blocked(room.maze, r1, c1, r2, c2)) break;
-    x = nx; y = ny;
+  for (const [id, p] of room.players) {
+    if (id === shooterId || !p.inRound || p.role === shooter.role) continue;   // opponents only
+    if ((p.z || 0) > SHOT_DODGE_HEIGHT) continue;      // jumping over the blast dodges it
 
-    for (const [id, p] of room.players) {
-      if (id === shooterId || !p.inRound || p.role === shooter.role) continue;   // opponents only
-      if ((p.z || 0) > SHOT_DODGE_HEIGHT) continue;   // jumping over the bolt dodges it
-      if (Math.hypot(p.x - x, p.y - y) < SHOT_HIT_DIST) {
-        return { x1: shooter.x, y1: shooter.y, x2: x, y2: y, hitId: id };
-      }
+    // Where is this player relative to us? "ahead" along our facing,
+    // "across" sideways from that line.
+    const rx = p.x - shooter.x, ry = p.y - shooter.y;
+    const ahead = rx * fx + ry * fy;
+    const across = -rx * fy + ry * fx;
+    const inBox = ahead > 0 && ahead <= SHOT_LENGTH + PLAYER_RADIUS &&
+                  Math.abs(across) <= SHOT_WIDTH / 2 + PLAYER_RADIUS;
+    if (!inBox || wallBetween(room.maze, shooter, p)) continue;
+
+    if (ahead < bestAhead) {                            // nearest one wins
+      best = id;
+      bestAhead = ahead;
     }
   }
-  return { x1: shooter.x, y1: shooter.y, x2: x, y2: y, hitId: null };
+  return { x: shooter.x, y: shooter.y, angle: shooter.angle, hitId: best };
 }
 
 module.exports = {

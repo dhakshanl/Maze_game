@@ -104,5 +104,41 @@ function mazeSizeFor(playerCount) {
   return Math.max(MIN_SIZE, Math.min(MAX_SIZE, side));
 }
 
+// Is there a wall between two neighbouring (or diagonal) cells?
+function blocked(maze, r1, c1, r2, c2) {
+  if (r1 === r2 && c1 === c2) return false;
+  if (r1 !== r2 && c1 !== c2) {
+    // Diagonal step (crossing exactly at a corner): there are two ways round
+    // the corner. It's blocked only if BOTH ways are blocked.
+    const wayA = blocked(maze, r1, c1, r1, c2) || blocked(maze, r1, c2, r2, c2);
+    const wayB = blocked(maze, r1, c1, r2, c1) || blocked(maze, r2, c1, r2, c2);
+    return wayA && wayB;
+  }
+  if (c2 === c1 + 1) return maze[r1][c1].right;
+  if (c2 === c1 - 1) return maze[r1][c1].left;
+  if (r2 === r1 + 1) return maze[r1][c1].bottom;
+  return maze[r1][c1].top;
+}
+
+// Does any wall cross the straight line from point a to point b?
+// Walks along the line in small steps; every time it moves into a new cell,
+// checks the wall it just crossed.
+function wallBetween(maze, a, b) {
+  const STEP = 0.05;
+  const dist = Math.hypot(b.x - a.x, b.y - a.y);
+  const steps = Math.max(1, Math.ceil(dist / STEP));
+  const rows = maze.length, cols = maze[0].length;
+  let r = Math.floor(a.y), c = Math.floor(a.x);
+  for (let i = 1; i <= steps; i++) {
+    const x = a.x + (b.x - a.x) * i / steps;
+    const y = a.y + (b.y - a.y) * i / steps;
+    const r2 = Math.floor(y), c2 = Math.floor(x);
+    if (r2 < 0 || r2 >= rows || c2 < 0 || c2 >= cols) return true;   // left the maze
+    if (blocked(maze, r, c, r2, c2)) return true;
+    r = r2; c = c2;
+  }
+  return false;
+}
+
 // Make these available to other files that require("./maze")
-module.exports = { generateMaze, spawnPoint, mazeSizeFor };
+module.exports = { generateMaze, spawnPoint, mazeSizeFor, wallBetween };

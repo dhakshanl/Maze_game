@@ -11,6 +11,7 @@ const server = http.createServer(app);
 const io = new Server(server);
 
 const PORT = process.env.PORT || 3000;
+const ROUND_MS = 1.5 * 60 * 1000;   // a round lasts 3 minutes
 const MAX_JUMP_Z = 0.65;   // highest a jump can go (the page's jump peaks at ~0.6), plus a little slack
 
 app.use(express.static(path.join(__dirname, "public")));
@@ -127,8 +128,9 @@ io.on("connection", function (socket) {
       p.protectedUntil = 0;
     }
     powers.resetPowers(room, Date.now());
+    room.endsAt = Date.now() + ROUND_MS;      // runners win if anyone is still free at this time
 
-    io.to(room.code).emit("roundStart", { maze: room.maze, spawns: spawns });
+    io.to(room.code).emit("roundStart", { maze: room.maze, spawns: spawns, timeLeftMs: ROUND_MS });
     sendRoomInfo(room);
     console.log("Round started in room", room.code, "-", room.players.size, "players,", size + "x" + size, "maze");
   });
@@ -230,6 +232,12 @@ setInterval(function () {
       io.to(t.playerId).emit("holding", { type: t.type });           // only the picker: what they got
     }
 
+    // Time's up with a runner still free: runners win
+    if (now >= room.endsAt) {
+      endRound(room, "runners");
+      continue;
+    }
+
     const winner = checkWinner(room);
     if (winner) endRound(room, winner);
   }
@@ -251,4 +259,15 @@ function endRound(room, winner) {
 
 server.listen(PORT, function () {
   console.log("Server running at http://localhost:" + PORT);
+
+  // Print the address friends on the same Wi-Fi should open
+  const os = require("os");
+  for (const [name, addresses] of Object.entries(os.networkInterfaces())) {
+    if (/vEthernet|VirtualBox|VMware|WSL|Hyper-V/i.test(name)) continue;   // virtual adapters friends can't reach
+    for (const a of addresses) {
+      if (a.family === "IPv4" && !a.internal) {
+        console.log("Friends on the same Wi-Fi open:  http://" + a.address + ":" + PORT + "   (" + name + ")");
+      }
+    }
+  }
 });
